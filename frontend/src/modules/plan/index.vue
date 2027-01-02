@@ -47,7 +47,7 @@ import { type RouteLocationNormalized, useRoute, useRouter } from 'vue-router'
 import { message } from 'ant-design-vue'
 import { fetchPluginScriptTypes } from '@/core/plugins/usePluginScriptTypes'
 import { usePlanApi } from '@/core/plans/usePlanApi'
-import { nameField, projectPlanList, scheduleFields, type PlanListItem } from './planList'
+import { projectPlanList, scheduleFields, type PlanListItem } from './planList'
 import { generateUniquePlanName, validatePlanName } from '@/modules/plan/planNameUtils'
 import { type PlanConfigData, type PlanTypeOption } from '@/modules/plan/planTypeRegistry'
 import { PLAN_ROTATE_DAYS_DEFAULT, clampRotateDays, type PlanMode } from '@/modules/plan/planDays'
@@ -113,7 +113,7 @@ const syncCurrentPlan = (planId: string) => {
   }
 
   const currentPlanItem = planList.value.find(plan => plan.id === planId)
-  const apiName = nameField(planData).value || ''
+  const apiName = planData.info?.name || ''
   if (currentPlanItem && !currentPlanItem.name) currentPlanItem.name = apiName
   currentPlanName.value = currentPlanItem?.name || apiName
 
@@ -168,11 +168,10 @@ const handleAddPlan = async (plan: PlanTypeOption) => {
     }
     planList.value.push(newPlan)
     activePlanId.value = newPlan.id
-    const name = nameField(response.data)
-    const saved = await handlePlanChange(name.path, uniqueName, false)
+    const saved = await handlePlanChange('info.name', uniqueName, false)
     if (!saved) {
       logger.error(`新计划名称持久化失败: ${newPlan.id} -> ${uniqueName}`)
-      newPlan.name = name.value || uniqueName
+      newPlan.name = response.data.info?.name || uniqueName
     }
     syncCurrentPlan(newPlan.id)
     // 如果生成的名称包含数字，说明有重名，提示用户
@@ -331,14 +330,13 @@ const renamePlan = async (planId: string, newName: string): Promise<boolean> => 
     return false
   }
 
-  const { path } = nameField(planDataMap.value[planId])
-  const success = await savePlanField(planId, buildNestedObject(path, newName))
+  const success = await savePlanField(planId, { info: { name: newName } })
   if (!success) {
     return false
   }
 
   plan.name = newName
-  applyLocalPlanChange(planId, path, newName)
+  applyLocalPlanChange(planId, 'info.name', newName)
   if (isActivePlan(planId)) {
     currentPlanName.value = newName
   }
@@ -351,7 +349,7 @@ const onModeChange = async (mode: PlanMode) => {
   planOperationPending.value = true
   currentMode.value = mode
   try {
-    const saved = await handlePlanChange(schedule.value.legacy ? 'Info.Mode' : 'info.mode', mode)
+    const saved = await handlePlanChange('info.mode', mode)
     if (!saved) currentMode.value = previous
   } finally {
     planOperationPending.value = false
@@ -366,10 +364,7 @@ const handleRotateDaysChange = async (days: number) => {
   currentRotateDays.value = days
 
   try {
-    const saved = await handlePlanChange(
-      schedule.value.legacy ? 'Info.RotateDays' : 'info.rotate_days',
-      days
-    )
+    const saved = await handlePlanChange('info.rotate_days', days)
     if (!saved) currentRotateDays.value = previous
   } finally {
     planOperationPending.value = false

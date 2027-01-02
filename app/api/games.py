@@ -142,10 +142,9 @@ router = APIRouter(prefix="/api/games", tags=["游戏与设备"], route_class=Ga
 
 @router.post("/binding/options", tags=["Get"], response_model=GameBindingOptionsOut)
 async def game_binding_options(body: GameBindingOptionsIn) -> GameBindingOptionsOut:
-    from app.models.script_access import script_users
 
     script = Config.ScriptConfig[body.scriptId]
-    owner = script_users(script)[body.userId] if body.userId is not None else None
+    owner = script.users[body.userId] if body.userId is not None else None
     target = owner if owner is not None else script
     hint = next(
         (

@@ -2,9 +2,6 @@
 /* istanbul ignore file */
 /* tslint:disable */
 /* eslint-disable */
-import type { BAAHConfigInput } from './BAAHConfigInput';
-import type { MaaEndConfigInput } from './MaaEndConfigInput';
-import type { OkNteConfigInput } from './OkNteConfigInput';
 import type { ScriptEntryInput } from './ScriptEntryInput';
 export type ScriptUpdateIn = {
     /**
@@ -14,5 +11,5 @@ export type ScriptUpdateIn = {
     /**
      * 托管更新数据
      */
-    data: (OkNteConfigInput | MaaEndConfigInput | BAAHConfigInput | ScriptEntryInput);
+    data: ScriptEntryInput;
 };

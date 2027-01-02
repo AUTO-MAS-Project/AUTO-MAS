@@ -27,7 +27,6 @@ from __future__ import annotations
 from collections import Counter
 
 from app.models.notification.channel import NotificationCommandAction
-from app.models.script_access import entry_name
 
 
 async def execute_notification_command(
@@ -40,7 +39,7 @@ async def execute_notification_command(
 
     if action in {"retry_script", "list_scripts"}:
         targets = [
-            (uid, entry_name(target)) for uid, target in Config.ScriptConfig.items()
+            (uid, target.info.name) for uid, target in Config.ScriptConfig.items()
         ]
         label = "托管"
         command = "retry"

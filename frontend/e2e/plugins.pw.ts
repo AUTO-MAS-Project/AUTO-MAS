@@ -620,6 +620,21 @@ test.describe('@plugins plugin foundation', () => {
       await row.getByRole('switch').click()
       const guard = page.getByRole('dialog').filter({ hasText: "can't be disabled right now" })
       await expect(guard).toContainText('Managed scripts still using it: 1')
+      await guard.locator('.ant-modal-footer').getByRole('button', { name: 'Close' }).click()
+      await expect(guard).not.toBeVisible()
+
+      // 列表仍有托管但注册表刷新失败，不能按零占用放行。恢复后重试应重新显示占用。
+      const endpoint = '**/api/plugin_registry/get?*'
+      await page.route(endpoint, route => route.fulfill({ status: 503, json: {} }))
+      const unavailable = page.waitForResponse(endpoint)
+      await page.getByRole('button', { name: /Check for updates$/ }).click()
+      expect((await unavailable).status()).toBe(503)
+      await row.getByRole('switch').click()
+      const retry = guard.getByRole('button', { name: 'Retry' })
+      await expect(retry).toBeVisible()
+      await page.unroute(endpoint)
+      await retry.click()
+      await expect(guard).toContainText('Managed scripts still using it: 1')
       expect(submissions).toEqual([])
     } finally {
       if (created.scriptId)

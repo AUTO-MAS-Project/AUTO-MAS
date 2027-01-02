@@ -88,10 +88,11 @@ export function usePluginCenterData() {
   )
 
   const loadUsage = async () => {
+    // 停用和卸载前必须能把配置类映射到插件，不能将展示用的回退类型当作零占用。
+    const scripts = await getScripts(false, { showError: false, requirePluginTypes: true })
+    if (scriptListError.value) throw new Error(scriptListError.value)
     // 只统计能对上托管类型的专项；账号与计划表读不到时置空，不影响托管数。
     const bindings = installed.value.flatMap(view => view.binding ?? [])
-    const scripts = await getScripts(false, { showError: false })
-    if (scriptListError.value) throw new Error(scriptListError.value)
     const types = new Set(bindings.map(binding => binding.scriptType))
     const related = scripts.filter(script => types.has(script.type))
     const users = await Promise.all(related.map(script => getScriptUsers(script.uid)))

@@ -46,7 +46,7 @@ from app.core.config.layout import (
     migrate_maafw_layout,
     migrate_windows_credentials,
 )
-from app.models.config import BAAHConfig, GlobalConfig, ScriptEntry
+from app.models.config import GlobalConfig, ScriptEntry
 from app.models.config.setting import DESKTOP_SESSION_TARGET_LIMIT
 from app.models.config.shared import local_timezone
 from app.plugin.runtime.legacy_game_config import (
@@ -373,6 +373,8 @@ async def upgrade_data(
         await migrate_games()
         migration_nodes = config._config_nodes
         if "baah_adapter" in required:
+            from .legacy_baah import BAAHConfig
+
             # v1 JSON 以 SubConfigsInfo.UserData 保存账号。先按旧模型处理嵌套
             # 集合、日期和密文，随后由已就绪的插件接手 YAML。
             script_types: dict[str, type[ConfigEntry]] = dict(
@@ -929,7 +931,6 @@ async def migrate_execution_sessions(config: AppConfig) -> None:
     """切换到逐项派发时调用。旧调度仍读取队列设置期间不能提前消费迁移。"""
     from app.core import Plugin
     from app.models.config import QueueItem
-    from app.models.script_access import entry_name
     from app.models.task import TaskMode
 
     def requires_main(entry: object) -> bool:
@@ -952,7 +953,7 @@ async def migrate_execution_sessions(config: AppConfig) -> None:
                     script = config.ScriptConfig.get(item.Info.ScriptId)
                     target = "child_session" if desktop else "main"
                     if desktop and requires_main(script):
-                        changed.add(entry_name(script))
+                        changed.add(script.info.name)
                         target = "main"
                     await item.update(
                         QueueItem.model_validate(
@@ -963,7 +964,7 @@ async def migrate_execution_sessions(config: AppConfig) -> None:
         for uid in group.Targets:
             entry = config.ScriptConfig.get(uid)
             if requires_main(entry):
-                changed.add(entry_name(entry))
+                changed.add(entry.info.name)
             elif isinstance(entry, ScriptEntry):
                 await entry.update(
                     type(entry).model_validate(
@@ -1591,18 +1592,7 @@ def convert_legacy(
             )
         return {"order": order, "data": data}
 
-    from app.models.config.plan import PlanDaysConfig
-
-    if isinstance(node, PlanDaysConfig):
-        # 历史 JSON 的 Days 容器仅在一次性升级展开；运行期直接使用配置分组。
-        document = dict(document)
-        days = document.pop("Days", None)
-        if isinstance(days, dict):
-            for day, value in days.items():
-                group = node.day_group_of(str(day))
-                if group is not None:
-                    document[group] = value
-
+    # 插件的 normalize_payload 在字段映射前展开历史计划的 Days 分组。
     normalize = getattr(type(node), "normalize_payload", None)
     source = migrate_legacy_fields(
         type(node), normalize(document) if normalize else document

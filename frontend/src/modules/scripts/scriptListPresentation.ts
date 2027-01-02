@@ -1,6 +1,6 @@
 import { createDeclarativeI18n } from '@/plugin-panel/declarative/declarativeI18n'
 import { i18n, normalizeLocale, translate as t } from '@/core/i18n'
-import { DEFAULT_SCRIPT_ICON } from '@/core/scripts/scriptMetadata'
+import DEFAULT_SCRIPT_ICON from '@/shared/assets/AUTO-MAS.ico'
 import type { ScriptListItem, ScriptListUser } from '@/modules/scripts/scriptListModel'
 import {
   isMaaFWFamily,

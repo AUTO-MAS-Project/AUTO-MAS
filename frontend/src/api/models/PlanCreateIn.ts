@@ -3,5 +3,8 @@
 /* tslint:disable */
 /* eslint-disable */
 export type PlanCreateIn = {
+    /**
+     * 插件注册的计划表类型
+     */
     type: string;
 };

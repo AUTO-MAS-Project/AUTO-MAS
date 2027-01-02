@@ -10,7 +10,7 @@ from pydantic import BaseModel
 from app.config import ConfigEntry
 from app.config.wire import config_contract
 from app.plugin.base.game import GameAdapterPlugin, GameTypeDecl
-from app.plugin.base.script import ScriptAdapterPlugin, ScriptTypeDecl
+from app.plugin.base.script import ScriptTypeDecl
 
 
 def contract_ref(schemas: dict, contract: type[BaseModel]) -> dict[str, str]:
@@ -67,17 +67,12 @@ def add_script_contract(
     kind: Literal["script", "user", "plan"],
 ) -> None:
     """将配置类的读写契约加入对应的公共接口联合。"""
-    bindings = {
-        "script": [
-            ("ScriptCreateOut", "data"),
-            ("ScriptGetOut", "data", "additionalProperties"),
-        ],
-        "user": [
-            ("UserCreateOut", "data"),
-            ("UserGetOut", "data", "additionalProperties"),
-        ],
-        "plan": [("PlanConfigData",)],
-    }
+    prefix = kind.capitalize()
+    outputs = (
+        schemas[f"{prefix}CreateOut"]["properties"]["data"],
+        schemas[f"{prefix}GetOut"]["properties"]["data"]["additionalProperties"],
+    )
+    update = schemas[f"{prefix}UpdateIn"]["properties"]["data"]
 
     for mode in ("output", "input"):
         contract = config_contract(
@@ -86,25 +81,11 @@ def add_script_contract(
             extra="forbid" if kind == "plan" and mode == "input" else "ignore",
         )
         ref = contract_ref(schemas, contract)
-        targets = (
-            bindings[kind]
-            if mode == "output"
-            else [("PlanConfigDataInput",)]
-            if kind == "plan"
-            else [("ScriptUpdateIn" if kind == "script" else "UserUpdateIn", "data")]
-        )
-        for target in targets:
-            slot = schemas[target[0]]
-            if len(target) > 1:
-                slot = slot["properties"][target[1]]
-            if len(target) > 2:
-                slot = slot[target[2]]
-            choices = slot["anyOf"]
-            choices[:] = [
-                item
-                for item in choices
-                if item != {"$ref": "#/components/schemas/BaseModel"}
-            ]
+        for slot in outputs if mode == "output" else (update,):
+            # 宿主只声明开放模型，首个插件注册时用它的真实契约替换占位引用。
+            if slot.get("$ref") == "#/components/schemas/BaseModel":
+                del slot["$ref"]
+            choices = slot.setdefault("anyOf", [])
             if ref not in choices:
                 choices.append(ref)
 
@@ -116,7 +97,7 @@ def extend_script_contracts(
     schemas = document["components"]["schemas"]
 
     def add_option(model, field, value):
-        """向公开标识字段补入当前插件声明的取值，保留原有内置枚举顺序。"""
+        """向公开标识字段补入当前插件声明的取值，按注册顺序去重。"""
         values = schemas[model]["properties"][field].setdefault("enum", [])
         if value not in values:
             values.append(value)
@@ -165,14 +146,7 @@ def bind_openapi(app: FastAPI) -> None:
 
         if app.openapi_schema is None:
             document = base_openapi(app)
-            declarations = [
-                (record._plugin_cls.script_type_key, Plugin.script_types[record.uid])
-                for record in Plugin.list_plugins()
-                if record.uid in Plugin.script_types
-                and record._plugin_cls is not None
-                and issubclass(record._plugin_cls, ScriptAdapterPlugin)
-            ]
-            document = extend_script_contracts(document, declarations)
+            document = extend_script_contracts(document, Plugin.registered_scripts())
             game_declarations = [
                 (record._plugin_cls.game_type_key, Plugin.game_types[record.uid])
                 for record in Plugin.list_plugins()

@@ -43,7 +43,6 @@ if TYPE_CHECKING:
     from .user_expander import UserExpander as UserExpander
 
 # 惰性导出（与 app/core/__init__.py 同一 idiom）：宿主启动少导入一批模块。
-# 属性访问语义不变：`import app.task as task; task.MaaEndManager` 照常可用。
 _LAZY_EXPORTS = {
     "UserExpander": (".user_expander", "UserExpander"),
     "ModeWorker": (".mode_worker", "ModeWorker"),
@@ -51,7 +50,6 @@ _LAZY_EXPORTS = {
     "ScriptConfigWorker": (".mode_worker", "ScriptConfigWorker"),
     "ScriptViewWorker": (".mode_worker", "ScriptViewWorker"),
     "MODE_WORKERS": (".mode_worker", "MODE_WORKERS"),
-    "ZzzOdManager": (".ZzzOd", "ZzzOdManager"),
 }
 
 
@@ -75,5 +73,4 @@ __all__ = [
     "ScriptConfigWorker",
     "ScriptViewWorker",
     "MODE_WORKERS",
-    "ZzzOdManager",
 ]

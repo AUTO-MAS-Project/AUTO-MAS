@@ -1,15 +1,7 @@
 import { te, translate as t } from '@/core/i18n'
-import { configSessionRequest } from './useTaskOptions'
 import { TaskMode } from '@/api'
 import { requestWithTimeout } from '@/core/api/apiResult'
-import {
-  ApiError,
-  Service,
-  type OutBase,
-  type TaskCreateIn,
-  type TaskCreateOut,
-  type TaskParams,
-} from '@/api'
+import { ApiError, Service, type OutBase, type TaskCreateIn, type TaskCreateOut } from '@/api'
 import {
   analyticsScriptType,
   beginAnalyticsOperation,
@@ -174,18 +166,6 @@ export async function requestTaskStart(
     if (te(key)) return { ...response, message: t(key) }
   }
   return response
-}
-
-/** [兼容旧专项] 存量配置按钮按目标 UUID 接入；新插件直接提供标准要求树。 */
-export async function requestScriptConfigStart(
-  taskId: string,
-  viewOnly = false,
-  targetKind: TaskTargetKind = 'unknown',
-  params: TaskParams = {}
-): Promise<TaskCreateOut> {
-  const mode = viewOnly ? TaskMode.SCRIPT_VIEW : TaskMode.SCRIPT_CONFIG
-  const request = await configSessionRequest(taskId, mode, targetKind, params)
-  return requestTaskStart(request, { source: 'script_config', target_kind: targetKind })
 }
 
 /** 共用任务操作只处理请求结果；缺少后端说明时，提示文案由入口负责。 */

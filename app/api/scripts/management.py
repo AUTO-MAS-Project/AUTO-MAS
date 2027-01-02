@@ -23,7 +23,6 @@ from typing import (
     Dict,
     List,
     Optional,
-    Union,
 )
 
 from fastapi import APIRouter, Body, Depends, HTTPException
@@ -36,7 +35,6 @@ from pydantic import (
     ValidationError,
 )
 
-import app.models.config as _config_models
 from app.api._config_editors import (
     FrontendWriteGuard,
     config_editor_context,
@@ -47,9 +45,8 @@ from app.api._config_editors import (
 )
 from app.api._error_codes import config_error_code
 from app.config.errors import ConfigAggregateError
-from app.config.wire import ConfigInput, ConfigPayload
-from app.core import Config
-from app.core.game_calendar import calendar_script_games
+from app.core import Config, Plugin
+from app.core.game_calendar import plugin_activity_game
 from app.models.schema import (
     ConfigSnapshotOut,
     ConfigUpdateOut,
@@ -58,26 +55,8 @@ from app.models.schema import (
     ScriptDeleteIn,
     UserInBase,
 )
-from app.models.script_access import script_users
 from app.plugin.base.script import ExecutionSessionReason
 from app.utils import get_logger
-
-BAAHConfig = ConfigPayload[_config_models.BAAHConfig]
-
-
-BAAHConfigInput = ConfigInput[_config_models.BAAHConfig]
-
-
-MaaEndConfig = ConfigPayload[_config_models.MaaEndConfig]
-
-
-MaaEndConfigInput = ConfigInput[_config_models.MaaEndConfig]
-
-
-OkNteConfig = ConfigPayload[_config_models.OkNteConfig]
-
-
-OkNteConfigInput = ConfigInput[_config_models.OkNteConfig]
 
 
 class ScriptIndexItem(BaseModel):
@@ -108,12 +87,7 @@ class ScriptCreateIn(BaseModel):
 
 class ScriptCreateOut(OutBase):
     scriptId: str = Field(..., description="新创建的托管ID")
-    data: Union[
-        SerializeAsAny[BaseModel],
-        OkNteConfig,
-        MaaEndConfig,
-        BAAHConfig,
-    ] = Field(..., description="托管配置数据")
+    data: SerializeAsAny[BaseModel] = Field(..., description="托管配置数据")
 
 
 class ScriptGetIn(BaseModel):
@@ -126,12 +100,7 @@ class ScriptGetOut(DeclarativeConfigGetOut):
     index: List[ScriptIndexItem] = Field(..., description="托管索引列表")
     data: Dict[
         str,
-        Union[
-            SerializeAsAny[BaseModel],
-            OkNteConfig,
-            MaaEndConfig,
-            BAAHConfig,
-        ],
+        SerializeAsAny[BaseModel],
     ] = Field(..., description="托管数据字典, key来自于index列表的uid")
 
 
@@ -145,14 +114,9 @@ class ScriptLockOut(ConfigSnapshotOut):
 
 class ScriptUpdateIn(BaseModel):
     scriptId: str = Field(..., description="托管ID")
-    data: SkipValidation[
-        Union[
-            SerializeAsAny[BaseModel],
-            OkNteConfigInput,
-            MaaEndConfigInput,
-            BAAHConfigInput,
-        ]
-    ] = Field(..., description="托管更新数据")
+    data: SkipValidation[SerializeAsAny[BaseModel]] = Field(
+        ..., description="托管更新数据"
+    )
 
 
 class ScriptReorderIn(BaseModel):
@@ -168,30 +132,11 @@ router = APIRouter()
 
 @router.get("/types", tags=["Get"], response_model=ScriptTypesOut)
 async def get_script_types() -> ScriptTypesOut:
-    """返回当前已启用的内置和插件托管类型，供新建页面实时筛选能力。"""
+    """返回已启用插件提供的托管类型，供新建页面实时筛选能力。"""
     return ScriptTypesOut(types=list(Config.script_classes))
 
 
 logger = get_logger("托管管理 API")
-
-
-def _plugin_available(config: object) -> bool:
-    """插件托管：有处于已启用状态、类型命中的声明才算可用（同运行时的分派判法）。"""
-    from app.core.plugin import Plugin
-    from app.models.config import ScriptEntry
-    from app.plugin.types import PluginState
-
-    if not isinstance(config, ScriptEntry):
-        return True
-    for record in Plugin.list_plugins():
-        decl = Plugin.script_types.get(record.uid)
-        if (
-            decl is not None
-            and record.info.state == PluginState.ENABLED
-            and isinstance(config, decl.script_type)
-        ):
-            return True
-    return False
 
 
 @router.post(
@@ -230,7 +175,6 @@ async def get_script(script: ScriptGetIn = Body(...)) -> ScriptGetOut:
 
     try:
         index, data = await Config.get_script(script.scriptId)
-        activity_games = calendar_script_games()
         editor = None
         reason = None
         desktop_session_supported = None
@@ -241,20 +185,22 @@ async def get_script(script: ScriptGetIn = Body(...)) -> ScriptGetOut:
             editor = config_editor_context(entry)
             reason = await query_task_reason(entry)
             desktop_session_supported = reason is None
-        index = [
-            ScriptIndexItem(
-                **item,
-                activityGame=activity_games.get(
-                    type(Config.ScriptConfig[uuid.UUID(item["uid"])])
-                ),
-                desktopSessionReason=reason,
-                pluginAvailable=_plugin_available(
-                    Config.ScriptConfig[uuid.UUID(item["uid"])]
-                ),
-                desktopSessionSupported=desktop_session_supported,
+        declarations = {
+            decl.script_type: decl for _, decl in Plugin.registered_scripts()
+        }
+        items = []
+        for item in index:
+            entry = Config.ScriptConfig[uuid.UUID(item["uid"])]
+            declaration = declarations.get(type(entry))
+            items.append(
+                ScriptIndexItem(
+                    **item,
+                    activityGame=plugin_activity_game(declaration),
+                    desktopSessionReason=reason,
+                    pluginAvailable=declaration is not None,
+                    desktopSessionSupported=desktop_session_supported,
+                )
             )
-            for item in index
-        ]
         data = {
             uid: config_read_data(Config.ScriptConfig[uuid.UUID(uid)], cfg)
             for uid, cfg in data.items()
@@ -268,10 +214,9 @@ async def get_script(script: ScriptGetIn = Body(...)) -> ScriptGetOut:
             index=[],
             data={},
         )
-    # 配置框架运行时生成具体投影类，保留现有联合响应的兼容契约。
     return ScriptGetOut(
         editor=editor,
-        index=index,
+        index=items,
         data=data,  # pyright: ignore[reportArgumentType]
         uiSources=[
             uuid.UUID(script.scriptId) if script.scriptId else Config.ScriptConfig.uid
@@ -286,9 +231,7 @@ async def get_script_lock(target: ScriptLockIn) -> ScriptLockOut:
     script = Config.ScriptConfig.get(target.scriptId)
     if script is None:
         return ScriptLockOut(code=404, status="error", message="托管配置不存在")
-    config = (
-        script if target.userId is None else script_users(script).get(target.userId)
-    )
+    config = script if target.userId is None else script.users.get(target.userId)
     if config is None:
         return ScriptLockOut(code=404, status="error", message="用户配置不存在")
     return ScriptLockOut(locked=config.is_locked, uiSources=[config.uid])

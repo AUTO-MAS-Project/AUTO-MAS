@@ -628,6 +628,12 @@ class _PluginManager:
             )
             raise PluginOperationError(str(exc), payload={"name": name}) from exc
 
+    async def _publish_capabilities(self, name: str, *, enabled: bool) -> None:
+        # 挂载路由与提交之间的请求可能缓存过渡态的契约，通知前按已提交状态刷新。
+        self.http.invalidate_schema()
+        capabilities_changed.send(self, name=name, enabled=enabled)
+        await Publisher.send(id=ID_PLUGIN, type=PLUGIN_CAPABILITIES_UPDATED, data={})
+
     async def enable(
         self,
         record: PluginRecord,
@@ -887,8 +893,6 @@ class _PluginManager:
                 self.http.mount(
                     name, routes, router=plugin.api_router, gate=gate, frontend=frontend
                 )
-            self.http.invalidate_schema()
-
             # 根语义落启用稳态；内嵌 reload 只记意图，由父操作收尾
             if isinstance(plugin, ScriptAdapterPlugin):
                 record.info.config_types = {
@@ -914,10 +918,7 @@ class _PluginManager:
                 record.info.lifecycle_context = LifecycleContext.IDLE
             await record.commit()
             if restoring or ctx != LifecycleContext.RELOAD:
-                capabilities_changed.send(self, name=name, enabled=True)
-                await Publisher.send(
-                    id=ID_PLUGIN, type=PLUGIN_CAPABILITIES_UPDATED, data={}
-                )
+                await self._publish_capabilities(name, enabled=True)
             return deps
         except asyncio.CancelledError as exc:
             await self._fail_branch(
@@ -1015,10 +1016,7 @@ class _PluginManager:
                 record.info.enabled = False
                 await record.commit()
                 if was_enabled:
-                    capabilities_changed.send(self, name=name, enabled=False)
-                    await Publisher.send(
-                        id=ID_PLUGIN, type=PLUGIN_CAPABILITIES_UPDATED, data={}
-                    )
+                    await self._publish_capabilities(name, enabled=False)
             return {}
         if record._plugin_cls is None:
             raise PluginNotFoundError(f"插件不在列表中: {name}", payload={"name": name})
@@ -1092,10 +1090,7 @@ class _PluginManager:
                 record.info.enabled = False
                 record.info.auto_registered = False
             await record.commit()
-            capabilities_changed.send(self, name=name, enabled=False)
-            await Publisher.send(
-                id=ID_PLUGIN, type=PLUGIN_CAPABILITIES_UPDATED, data={}
-            )
+            await self._publish_capabilities(name, enabled=False)
             return deps
         except Exception as exc:
             await self._fail_branch(
@@ -1417,12 +1412,7 @@ class _PluginManager:
             record.info.code_drift = PluginCodeDrift.NORMAL
             await record.commit()
             if was_running:
-                capabilities_changed.send(
-                    self, name=record.info.plugin_name, enabled=True
-                )
-                await Publisher.send(
-                    id=ID_PLUGIN, type=PLUGIN_CAPABILITIES_UPDATED, data={}
-                )
+                await self._publish_capabilities(record.info.plugin_name, enabled=True)
         except Exception as exc:
             root_error = exc
             failures[name] = str(exc) or type(exc).__name__
@@ -1687,14 +1677,15 @@ class _PluginManager:
             return cls.script_type_key, decl
         return None
 
-    def script_classes(self):
-        """返回已登记专项的创建标识和配置类，供通用配置管理使用。"""
-        classes = {}
+    def registered_scripts(self) -> Iterator[tuple[str, ScriptTypeDecl]]:
+        """保留全部启用声明，已有托管按配置类识别，不受创建键重名影响。"""
         for record in self.list_plugins():
             if registration := self.registered_script(record):
-                key, decl = registration
-                classes[key] = decl.script_type
-        return classes
+                yield registration
+
+    def script_classes(self):
+        """返回新建托管使用的标识和配置类。"""
+        return {key: decl.script_type for key, decl in self.registered_scripts()}
 
     async def check_prefetch(self, config):
         """只读取当前声明，公开调用门防止与插件卸载并发。"""
@@ -1781,11 +1772,7 @@ class _PluginManager:
             yield decl.restore_pools
 
     def resolve_script_expander(self, script, config, *, device=None):
-        """托管锁内按实际启用声明分派；旧类型由调用方继续走旧工厂。"""
-        from app.models.config import ScriptEntry
-
-        if not isinstance(config, ScriptEntry):
-            return None
+        """在托管锁内按当前启用的声明分派。"""
         for record in self.list_plugins():
             decl = self.script_types.get(record.uid)
             if record.info.state != PluginState.ENABLED or decl is None:

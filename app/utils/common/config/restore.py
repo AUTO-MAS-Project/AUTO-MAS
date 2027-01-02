@@ -57,7 +57,7 @@ class RestoreContext:
     """核心门面单例（专项内部业务方法挂在门面上时，经此薄委托调用）。"""
 
     script_config: Any
-    """专项脚本配置对象（UserData / 专项字段从这里取）。"""
+    """专项脚本配置对象（users / 专项字段从这里取）。"""
 
     script_id: str
     """托管 ID。"""
@@ -169,7 +169,7 @@ class ConfigRestorePool:
     current_base: Callable[[RestoreContext], Awaitable[str | None]] | None = None
     """读当前配置来源 base。
 
-    默认读取 ``users[uid].info.mode`` 或存量 ``UserData[uid].Info.Base``，读不到返回 ``None``；
+    默认读取 ``users[uid].info.mode``，读不到返回 ``None``；
     ``tri_state`` / ``sidecar_only`` 标注备份时点 base 用。
     """
 
@@ -382,7 +382,7 @@ def _bind_context(
 
 
 async def _default_current_base(ctx: RestoreContext) -> str | None:
-    """读取插件账号的 ``info.mode`` 或存量账号的 ``Info.Base``。
+    """读取插件账号的 ``info.mode``。
 
     读不到（账号结构不匹配 / 账号不存在）返回 ``None``（不标注不校验，
     降级为现状）。专项账号结构特殊时可用 :attr:`ConfigRestorePool.current_base`
@@ -390,12 +390,7 @@ async def _default_current_base(ctx: RestoreContext) -> str | None:
     """
 
     try:
-        users = getattr(ctx.script_config, "users", None)
-        if users is None:
-            users = ctx.script_config.UserData
-        user = users[uuid.UUID(ctx.user_id)]
-        info = getattr(user, "info", None)
-        base = info.mode if info is not None else user.Info.Base
+        base = ctx.script_config.users[uuid.UUID(ctx.user_id)].info.mode
         return str(base) if base else None
     except Exception:
         return None

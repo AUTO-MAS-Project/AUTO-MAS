@@ -1,7 +1,7 @@
 import type { usePlanApi } from '@/core/plans/usePlanApi'
 
 // 辅助函数：根据路径构建嵌套对象
-// 例如 "Info.Name" -> { Info: { Name: value } }
+// 例如 "info.name" -> { info: { name: value } }
 // 例如 "Monday.stages.stage_1" -> { Monday: { stages: { stage_1: value } } }
 export const buildNestedObject = (path: string, value: any): Record<string, any> => {
   const keys = path.split('.')

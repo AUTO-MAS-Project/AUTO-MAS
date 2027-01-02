@@ -6,7 +6,7 @@ from abc import ABCMeta, abstractmethod
 from contextlib import nullcontext
 from typing import TYPE_CHECKING, ClassVar
 
-from app.models.config import UserConfigType, UserEntry
+from app.models.config import UserEntry
 from app.models.task import TaskMode
 from app.plugin.base.game import DeviceHandle
 from app.task.lifecycle import TaskBase
@@ -28,7 +28,7 @@ class ModeWorker(TaskBase):
         self,
         expander: UserExpander,
         user: TaskUserItem,
-        config: UserConfigType | UserEntry | None,
+        config: UserEntry | None,
         *,
         device: DeviceHandle | None = None,
     ) -> None:

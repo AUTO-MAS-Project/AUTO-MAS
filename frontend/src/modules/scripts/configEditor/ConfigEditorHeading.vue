@@ -2,7 +2,7 @@
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import DocLink from '@/core/ui/DocLink.vue'
-import { DEFAULT_SCRIPT_ICON } from '@/core/scripts/scriptMetadata'
+import DEFAULT_SCRIPT_ICON from '@/shared/assets/AUTO-MAS.ico'
 import { fallbackToMaaFWLogo } from '@/core/plugins/maafwProjectIcon'
 import {
   createDeclarativeI18n,

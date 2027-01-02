@@ -561,10 +561,6 @@ describe('Demo15 配置编辑器', () => {
         }
       )
     )
-    const folder = 'C:/fixture/config/account'
-    const getFolder = vi
-      .spyOn(Service, 'getUserConfigDirApiScriptsUserConfigDirPost')
-      .mockResolvedValue({ code: 200, path: folder })
     const openFile = vi.spyOn(window.electronAPI, 'openFile').mockResolvedValue({ success: true })
     const submit = vi.spyOn(Service, 'updateUserApiScriptsUserUpdatePost').mockResolvedValue({
       code: 200,
@@ -596,7 +592,6 @@ describe('Demo15 配置编辑器', () => {
           data: { action: { open_config_folder: true } },
         })
       )
-      expect(getFolder).not.toHaveBeenCalled()
       expect(openFile).not.toHaveBeenCalled()
     } finally {
       view.app.unmount()

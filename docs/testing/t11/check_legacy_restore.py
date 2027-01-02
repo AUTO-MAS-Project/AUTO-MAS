@@ -32,10 +32,6 @@ def site_of(root: Path, managed: bool) -> Path:
 async def start() -> dict:
     from app.core import Config, Plugin
     from app.core.business_readiness import settle_business_failure
-    from app.task.builtin_registration import build_builtin_script_capabilities
-
-    for model, handler in build_builtin_script_capabilities().config_handlers:
-        Config.bind_script_config_handler(model, handler)
 
     try:
         await Config.check_data(prepare_plugins=Plugin.initialize)

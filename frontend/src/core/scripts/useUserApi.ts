@@ -11,9 +11,7 @@ import type {
   UserUpdateIn,
   UserDeleteIn,
   UserGetIn,
-  UserGetOut,
   UserReorderIn,
-  UserConfigDirIn,
 } from '@/api'
 import { useAudioPlayer } from '@/core/services/useAudioPlayer'
 import {
@@ -24,13 +22,6 @@ import {
 } from '@/core/telemetry/analytics'
 
 const logger = window.electronAPI.getLogger('用户API')
-
-function userAnalyticsInfo(user: UserUpdateIn['data'] | UserGetOut['data'][string]) {
-  if ('info' in user) return { enabled: user.info?.enabled, mode: user.info?.mode }
-  if ('Info' in user && user.Info) {
-    return { enabled: user.Info.Status, mode: 'Base' in user.Info ? user.Info.Base : undefined }
-  }
-}
 
 interface AddUserOptions {
   firstOnly?: boolean
@@ -101,7 +92,7 @@ export function useUserApi() {
       scriptId,
       userId,
       getAnalyticsScriptType(scriptId),
-      userAnalyticsInfo(userData)
+      userData.info
     )
     const operation = beginAnalyticsOperation('config_write_finished')
     const dimensions = {
@@ -164,7 +155,7 @@ export function useUserApi() {
       }
 
       for (const [id, user] of Object.entries(response.data))
-        rememberUserAnalytics(scriptId, id, userAnalyticsInfo(user))
+        rememberUserAnalytics(scriptId, id, user.info)
       return response
     } catch (err) {
       const errorMsg = getApiErrorMessage(err, t('core.apiErrors.userListFailed'))
@@ -252,46 +243,6 @@ export function useUserApi() {
     }
   }
 
-  // 打开用户配置目录
-  const openUserConfigFolder = async (scriptId: string, userId: string): Promise<boolean> => {
-    loading.value = true
-    error.value = null
-
-    try {
-      const requestData: UserConfigDirIn = {
-        scriptId,
-        userId,
-      }
-
-      const response = await Service.getUserConfigDirApiScriptsUserConfigDirPost(requestData)
-
-      if (response.code !== 200) {
-        const errorMsg = response.message || t('core.apiErrors.userConfigPathFailed')
-        throw new Error(errorMsg)
-      }
-
-      if (!response.path) {
-        throw new Error(t('core.apiErrors.userConfigPathFailed'))
-      }
-
-      const result = await window.electronAPI.openFile(response.path)
-      if (!result.success) {
-        const openError = result.error || t('core.apiErrors.userConfigOpenFailed')
-        logger.error(`打开用户配置目录失败: ${openError}`)
-        throw new Error(openError)
-      }
-
-      return true
-    } catch (err) {
-      const errorMsg = getApiErrorMessage(err, t('core.apiErrors.userConfigOpenFailed'))
-      error.value = errorMsg
-      message.error(errorMsg)
-      return false
-    } finally {
-      loading.value = false
-    }
-  }
-
   return {
     loading,
     error,
@@ -301,6 +252,5 @@ export function useUserApi() {
     updateUser,
     deleteUser,
     reorderUser,
-    openUserConfigFolder,
   }
 }

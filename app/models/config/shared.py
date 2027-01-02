@@ -24,22 +24,13 @@ from __future__ import annotations
 import json
 from copy import deepcopy
 from datetime import datetime, timezone, tzinfo
-from typing import TYPE_CHECKING, Annotated, Any, Literal, cast
+from typing import Annotated, Any, Literal, Protocol, cast
 
 from pydantic import BeforeValidator, Field, TypeAdapter
 
 from app.config import ConfigGroup, Virtual, encrypted, tz, ui
 from app.config.task_fields import _TaskField
 from app.config.types import FilePath, WindowsNameString
-
-if TYPE_CHECKING:
-    from .script import (
-        BAAHUserConfig,
-        MaaEndUserConfig,
-        OkNteUserConfig,
-    )
-
-    type _TaggedUserConfig = BAAHUserConfig | MaaEndUserConfig | OkNteUserConfig
 from app.utils import (
     MAAEND_AUTO_ESSENCE_MENUS,
     MAAEND_SANITY_TASK_DEFAULTS,
@@ -340,6 +331,16 @@ def _tag_last_status(status: object) -> str:
 
     text = str(status or "").strip()
     return "未运行" if text in ("", "未知") else text
+
+
+class _TaggedUserConfig(Protocol):
+    """SDK 标签辅助函数所需的账号字段。"""
+
+    @property
+    def Info(self) -> AccountNameFields: ...
+
+    @property
+    def Data(self) -> AccountRunFields: ...
 
 
 def _tag_proxy(

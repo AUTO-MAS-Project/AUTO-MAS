@@ -131,7 +131,6 @@ class QueueItem(DomainEntry):
     @virtual_field("ui.hints")
     def _get_ui_hints(self) -> UiHintsMap:
         """用宿主统一名称补全托管引用标签，兼容插件和存量配置。"""
-        from app.models.script_access import entry_name
 
         hints = super()._get_ui_hints()
         scripts = config_manager.get_collection("ScriptConfig")
@@ -141,7 +140,7 @@ class QueueItem(DomainEntry):
                     uid = option["value"]
                     script = scripts.get(uid)
                     if script is not None:
-                        option["label"] = entry_name(script) or uid
+                        option["label"] = script.info.name or uid
         return hints
 
 

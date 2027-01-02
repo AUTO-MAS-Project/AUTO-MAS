@@ -87,7 +87,6 @@ async def state() -> dict[str, Any]:
 async def task_options() -> dict[str, list[dict[str, str]]]:
     """Only IDs and display names; a click still uses ordinary temporary dispatch admission."""
     from app.core import Config
-    from app.core.task_manager import script_config_name
 
     return {
         "targets": [
@@ -95,7 +94,7 @@ async def task_options() -> dict[str, list[dict[str, str]]]:
             for uid, queue in Config.QueueConfig.items()
         ]
         + [
-            {"value": str(uid), "label": script_config_name(script) or str(uid)}
+            {"value": str(uid), "label": script.info.name or str(uid)}
             for uid, script in Config.ScriptConfig.items()
         ]
     }

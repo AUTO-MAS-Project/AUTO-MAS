@@ -9,11 +9,9 @@ from uuid import UUID
 from app.execution_session import ExecutionSessionSpec, sessions
 from app.execution_session.admission import CHILD as CHILD
 from app.execution_session.admission import query_task_reason
-from app.models.config import QueueItem, ScriptConfigType, UserConfigType, UserEntry
+from app.models.config import QueueItem, ScriptEntry
 from app.models.config.game_binding import AccountGameBinding, GameBinding
-from app.models.config.shared import AccountNameFields
 from app.models.schema import TaskSelectionNode
-from app.models.script_access import script_users
 from app.models.task import TaskMode
 from app.plugin.base.script import ExecutionSessionReason
 from app.task.selection import current_schedule_day, effective_queue_entries
@@ -33,21 +31,14 @@ def _binding(entry: object) -> tuple[str, str] | None:
     return None
 
 
-def _enabled(user: UserConfigType) -> bool:
-    # 仅标识宿主启用开关的变化，不按它过滤账号；专项私有筛选仍在 L3。
-    if isinstance(user, UserEntry) and not isinstance(user.Info, AccountNameFields):
-        return user.info.enabled
-    return user.Info.Status
-
-
 def candidate_scope(
-    item: QueueItem | None, entry: ScriptConfigType, selected_ids: list[UUID] | None
+    item: QueueItem | None, entry: ScriptEntry, selected_ids: list[UUID] | None
 ) -> str:
     """一次确认的宿主范围，不读取专项业务字段、凭据或设备状态。"""
     selected = set(selected_ids) if selected_ids is not None else None
     users = tuple(
-        (str(uid), id(user), _enabled(user), _binding(user))
-        for uid, user in script_users(entry).items()
+        (str(uid), id(user), user.info.enabled, _binding(user))
+        for uid, user in entry.users.items()
         if selected is None or uid in selected
     )
     # 热重载可保留 UID 却换掉节点；进程内身份仅进入摘要，不输出地址。
@@ -117,7 +108,7 @@ def structure_matches(
     )
 
 
-def _candidates(target: UUID, day: str) -> Iterator[tuple[UUID, ScriptConfigType, str]]:
+def _candidates(target: UUID, day: str) -> Iterator[tuple[UUID, ScriptEntry, str]]:
     """结构筛选无插件探测，预览与 L1 配置事务复用。"""
     from app.core import Config
 
@@ -155,7 +146,6 @@ def _candidates(target: UUID, day: str) -> Iterator[tuple[UUID, ScriptConfigType
 async def preview(
     target: UUID, session: ExecutionSessionSpec = CHILD
 ) -> list[Candidate]:
-    from app.core.task_manager import script_config_name
 
     # 先冻结结构再等待能力探测，避免迭代过程中队列被另一个请求修改。
     items = list(_candidates(target, current_schedule_day()))
@@ -163,7 +153,7 @@ async def preview(
         Candidate(
             uid,
             entry.uid,
-            script_config_name(entry),
+            entry.info.name,
             await query_task_reason(entry, session),
             scope,
         )
