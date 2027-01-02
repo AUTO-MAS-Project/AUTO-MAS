@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "targetVersion": "v5.10.0-beta.5",
+  "targetVersion": "v5.10.0-beta.6",
   "presets": [
     {
       "pluginName": "mumu_adapter",
@@ -214,9 +214,10 @@
       "obs_replay",
       "signflow",
       "signflow_notes"
+    ],
+    "v5.10.0-beta.6": [
+      "general_adapter"
     ]
   },
-  "pending": [
-    "general_adapter"
-  ]
+  "pending": []
 }
