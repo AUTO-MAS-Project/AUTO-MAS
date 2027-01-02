@@ -952,6 +952,7 @@ export function registerLocalRdp(
           taskFailed,
           taskErrors: {
             ...desktopMessages[key].dispatchReasons,
+            invalid_device: desktopMessages[key].reasons.invalid_device,
             plugin_unavailable: desktopMessages[key].reasons.plugin_unavailable,
             unsupported_target: messages[key].taskUnsupported,
             target_missing: messages[key].taskMissing,

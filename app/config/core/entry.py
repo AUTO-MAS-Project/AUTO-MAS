@@ -160,7 +160,6 @@ class ConfigEntry(ConfigNode):
     ui_blocks: ClassVar[tuple[UiBlock, ...] | None] = None
     _cfg_host_operations: ClassVar[dict[str, Any]] = {}
     _cfg_group_fields: ClassVar[tuple[str, ...]] = ()
-    _task_host_private_groups: ClassVar[frozenset[str]] = frozenset()
     _cfg_collection_fields: ClassVar[tuple[str, ...]] = ()
     _cfg_virtual_specs: ClassVar[dict[tuple[str, str], str]] = {}
     _cfg_trigger_specs: ClassVar[dict[tuple[str, str], str]] = {}

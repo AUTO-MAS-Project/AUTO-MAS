@@ -9,7 +9,7 @@ export function executionSessionOptionLabel(
   if (option.disabled_reason)
     return `${label} · ${translate(`bootstrap.desktopSession.optionDisabledReason.${option.disabled_reason}`)}`
   // The host lists candidates; the actual account, session and device are checked at launch.
-  return !option.disabled && option.value !== 'main' && option.value !== 'inherit'
+  return !option.disabled && option.value !== 'main'
     ? `${label} · ${translate('bootstrap.desktopSession.runtimeCheckHint')}`
     : label
 }

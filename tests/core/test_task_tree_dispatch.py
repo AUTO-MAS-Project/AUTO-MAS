@@ -697,8 +697,6 @@ async def test_desktop_queue_rechecks_plugin_before_admission(
         UserExpander,
         collection,
     )
-    from auto_mas_core.adapters.script import ExecutionSessionCheckContext
-    from auto_mas_core.execution_session import ExecutionSessionSpec
     from pydantic import Field
 
     from app.api.queue import QueueSetInBase, add_item
@@ -729,10 +727,6 @@ async def test_desktop_queue_rechecks_plugin_before_admission(
         def build_worker(self, user, config, *, device=None):
             return ProbeWorker(self, user, config, device=device)
 
-    def check_desktop_session(config, context):
-        assert context.session.kind == "child_session"
-        return None if config.Run.AllowDesktop else "unsupported_config"
-
     manager, scripts, queues, _ = scheduler
     scripts.add_type(BaseProbeScript)
     scripts.add_type(ProbeScript)
@@ -750,13 +744,14 @@ async def test_desktop_queue_rechecks_plugin_before_admission(
         user_type=ProbeUser,
         expander_class=ProbeExpander,
         supported_modes=(TaskMode.AUTO_PROXY,),
-        execution_session_check=check_desktop_session,
     )
     # 两个已启用的专项可复用配置基类，但各自声明运行能力。
     base_record = PluginRecord.build(
         info={"plugin_name": "base_probe", "state": PluginState.ENABLED}
     )
-    base_decl = replace(decl, script_type=BaseProbeScript, execution_session_check=None)
+    base_decl = replace(
+        decl, script_type=BaseProbeScript, supported_modes=(TaskMode.SCRIPT_VIEW,)
+    )
     monkeypatch.setattr(
         Plugin, "script_types", {base_record.uid: base_decl, record.uid: decl}
     )
@@ -777,8 +772,8 @@ async def test_desktop_queue_rechecks_plugin_before_admission(
     queue_item.Info.ScriptId = sid
     await queue_item.commit()
 
-    from app.execution_session.temporary import preview
     from app.plugin.base.script import ScriptAdapterPlugin
+    from app.task.runtime.temporary import preview
 
     class Adapter(ScriptAdapterPlugin):
         script_type_key = "ProbeAdapter"
@@ -788,47 +783,15 @@ async def test_desktop_queue_rechecks_plugin_before_admission(
     assert (await preview(qid))[0].reason is None
     scripts[sid].Run.AllowDesktop = False
     await scripts[sid].commit()
-    assert (await preview(sid))[0].reason == "unsupported_config"
-    scripts[sid].Run.AllowDesktop = True
-    await scripts[sid].commit()
-    monkeypatch.setitem(
-        Plugin.script_types, record.uid, replace(decl, execution_session_check=None)
-    )
-    assert (await preview(qid))[0].reason == "unsupported_config"
-
-    def probe_error(*_):
-        raise OSError("private probe diagnostic")
-
-    def cancelled(*_):
-        raise asyncio.CancelledError
-
-    # SDK 仍拒绝非法返回；在宿主预览边界，插件异常只禁用这项，不外泄诊断。
-    def invalid_check(*_):
-        return asyncio.sleep(0)
-
-    with pytest.raises(ValueError, match="同步"):
-        await replace(
-            decl, execution_session_check=invalid_check
-        ).execution_session_reason(
-            scripts[sid],
-            ExecutionSessionCheckContext(ExecutionSessionSpec.resolve("child_session")),
-        )
-    for check in (invalid_check, probe_error, lambda *_: probe_error):
-        monkeypatch.setitem(
-            Plugin.script_types,
-            record.uid,
-            replace(decl, execution_session_check=check),
-        )
-        assert (await preview(qid))[0].reason == "plugin_unavailable"
-        await asyncio.wait_for(gate.drain(), 1)
-
+    # 宿主不解释专项私有字段，只检查实际登记的自动代理模式。
+    assert (await preview(sid))[0].reason is None
     monkeypatch.setitem(
         Plugin.script_types,
         record.uid,
-        replace(decl, execution_session_check=cancelled),
+        replace(decl, supported_modes=(TaskMode.SCRIPT_VIEW,)),
     )
-    with pytest.raises(asyncio.CancelledError):
-        await preview(qid)
+    assert (await preview(qid))[0].reason == "unsupported_config"
+    monkeypatch.setitem(Plugin.script_types, record.uid, decl)
     await asyncio.wait_for(gate.drain(), 1)
     gate.accepting = False
     assert (await preview(qid))[0].reason == "plugin_unavailable"

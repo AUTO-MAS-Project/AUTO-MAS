@@ -34,6 +34,8 @@ from app.utils import (
     RESERVED_NAMES,
 )
 
+from .task_roles import TaskField
+
 type PathKind = Literal["file", "folder", "any"]
 
 
@@ -381,8 +383,12 @@ def _validate_cli_argument_list(value: object) -> str:
 # ──────────────────────────── 导出类型 ────────────────────────────
 
 # dev 的纠正包含非字符串回退，须先于 Pydantic 的 str 校验执行。
-JsonDictString = Annotated[str, BeforeValidator(_validate_json_dict_string)]
-JsonListString = Annotated[str, BeforeValidator(_validate_json_list_string)]
+JsonDictString = Annotated[
+    str, BeforeValidator(_validate_json_dict_string), TaskField.DOCUMENT
+]
+JsonListString = Annotated[
+    str, BeforeValidator(_validate_json_list_string), TaskField.DOCUMENT
+]
 UrlString = Annotated[str, BeforeValidator(_validate_url_string)]
 KeyboardKeyString = Annotated[str, BeforeValidator(_validate_keyboard_key)]
 WindowsNameString = Annotated[str, BeforeValidator(_validate_windows_name)]

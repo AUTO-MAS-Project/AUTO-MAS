@@ -23,7 +23,7 @@
 from __future__ import annotations
 
 from enum import StrEnum
-from typing import Annotated, ClassVar
+from typing import Annotated
 from uuid import UUID
 
 from pydantic import BeforeValidator, Field
@@ -38,7 +38,6 @@ from app.config import (
 )
 from app.config.shortcuts import collection, legacy, ref, select, ui
 from app.config.task_fields import _TaskField
-from app.models.notification.report_view import SOURCE_GROUPS
 from app.utils import normalize_base_source
 
 from .execution_session import ExecutionSessionOwner
@@ -58,8 +57,6 @@ class UserConfigMode(StrEnum):
 
 class UserEntry(GameBindingOwner):
     """用户配置上界：插件子类扩展；删用户时由宿主订阅清本地 data/。"""
-
-    _task_host_private_groups: ClassVar[frozenset[str]] = SOURCE_GROUPS
 
     game: AccountGameBinding = Field(
         default_factory=AccountGameBinding, description="游戏与设备"
@@ -107,7 +104,7 @@ class UserEntry(GameBindingOwner):
         tags: Virtual[list[TagItem]] = None
 
     class Notify(ConfigGroup):
-        """通用账号通知渠道；报告类别由专项自行声明。"""
+        """通用账号通知渠道；渠道凭据由宿主私有，报告类别由专项自行声明。"""
 
         enabled: Annotated[bool, legacy(group="Notify", name="Enabled")] = Field(
             default=False, description="是否启用用户通知"
@@ -116,16 +113,19 @@ class UserEntry(GameBindingOwner):
             bool,
             legacy(group="Notify", name="IfSendMail"),
             ui(span=6, visibility=lambda entry: entry._notify_visibility()),
+            _TaskField.HOST,
         ] = Field(default=False, description="是否发送邮件通知")
         to_address: Annotated[
             str,
             legacy(group="Notify", name="ToAddress"),
             ui(span=18, visibility=lambda entry: entry._notify_visibility()),
+            _TaskField.HOST,
         ] = Field(default="", description="邮件接收地址")
         if_server_chan: Annotated[
             bool,
             legacy(group="Notify", name="IfServerChan"),
             ui(span=6, visibility=lambda entry: entry._notify_visibility()),
+            _TaskField.HOST,
         ] = Field(default=False, description="是否启用 Server 酱")
         server_chan_key: Annotated[
             str,
@@ -135,6 +135,7 @@ class UserEntry(GameBindingOwner):
                 secret=True,
                 visibility=lambda entry: entry._notify_visibility(),
             ),
+            _TaskField.HOST,
         ] = Field(default="", description="Server 酱推送密钥")
 
     def _notify_visibility(self) -> UiVisibility:
@@ -143,7 +144,9 @@ class UserEntry(GameBindingOwner):
 
     info: Info = Field(default_factory=Info, description="用户信息")
     notify: Notify = Field(default_factory=Notify, description="用户通知")
-    custom_webhooks: ConfigCollection[Webhook] = collection(Webhook)
+    custom_webhooks: Annotated[ConfigCollection[Webhook], _TaskField.HOST] = collection(
+        Webhook
+    )
 
     @virtual_field("info.supported_modes")
     def _supported_modes(self) -> list[str]:
@@ -166,8 +169,6 @@ class UserEntry(GameBindingOwner):
 
 class ScriptEntry(GameBindingOwner, ExecutionSessionOwner):
     """脚本配置上界：至少脚本名 + 游戏选择；users 由适配器挂具体 user_type。"""
-
-    _task_host_private_groups: ClassVar[frozenset[str]] = SOURCE_GROUPS
 
     game: GameBinding = Field(default_factory=GameBinding, description="游戏与设备")
 
