@@ -2920,49 +2920,32 @@ async def test_worker_spawn_retries_when_task_exits_before_pipe(monkeypatch, tmp
 
     class FakeRunningTask:
         def __init__(self, state: int) -> None:
-            self.State = state
-            self.stopped = False
+            self.state = state
 
-        def Refresh(self) -> None:
-            pass
+        def inspect(self, *, stop=False):
+            return self.state
 
-        def Stop(self) -> None:
-            self.stopped = True
-
-    class FakeFolder:
-        def __init__(self, delete_error: Exception | None = None) -> None:
-            self.delete_error = delete_error
-            self.deleted: list[str] = []
-
-        def DeleteTask(self, name: str, flags: int) -> None:
-            self.deleted.append(name)
-            if self.delete_error is not None:
-                raise self.delete_error
+        def rollback(self):
+            removed.append(self.name)
 
     pipes: list[FakePipe] = []
     attempts = 0
-    gone_com_error = pywintypes.com_error(
-        -2147352567,
-        "发生意外。",
-        (0, None, None, None, 0, -2147024894),
-        None,
-    )
+    removed: list[str] = []
+
+    def remove_registration(name):
+        removed.append(name)
 
     def fake_create_pipe(_sid=None):
         p = FakePipe()
         pipes.append(p)
         return rf"\\.\pipe\test-{len(pipes)}", p
 
-    def fake_run_executor(*args, record_running=None, **kwargs):
+    def fake_run_executor(*args, **kwargs):
         nonlocal attempts
         attempts += 1
         task = FakeRunningTask(state=3 if attempts == 1 else 4)
-        if record_running is not None:
-            record_running(task)
-        return (
-            FakeFolder(delete_error=gone_com_error if attempts == 1 else None),
-            f"t{attempts}",
-        )
+        task.name = f"t{attempts}"
+        return task
 
     def fake_connect_pipe(_pipe, _overlapped):
         if attempts == 1:
@@ -2982,6 +2965,7 @@ async def test_worker_spawn_retries_when_task_exits_before_pipe(monkeypatch, tmp
     monkeypatch.setattr(worker_mod.win32pipe, "ConnectNamedPipe", fake_connect_pipe)
     monkeypatch.setattr(worker_mod, "client_pid", lambda *_args: 43210)
     monkeypatch.setattr(worker_mod, "Worker", FakeWorker)
+    monkeypatch.setattr(worker_mod, "remove_registration", remove_registration)
     monkeypatch.setattr(windows_session, "verify_local_login", lambda *_args: None)
 
     ready = ReadySession(

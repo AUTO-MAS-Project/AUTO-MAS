@@ -1001,7 +1001,8 @@ async def test_spawn_local_worker_closes_job_on_delete_and_wait_failure(
         def _close_handles(self):
             real_close(self)
 
-    folder = SimpleNamespace(DeleteTask=Mock(side_effect=RuntimeError("delete failed")))
+    remove = Mock(side_effect=RuntimeError("delete failed"))
+    monkeypatch.setattr(worker_mod, "remove_registration", remove)
     monkeypatch.setattr(windows_session, "verify_local_login", lambda *a, **kw: None)
     monkeypatch.setattr(
         worker_mod, "create_executor_pipe", lambda *a, **kw: ("pipe", pipe)
@@ -1009,7 +1010,7 @@ async def test_spawn_local_worker_closes_job_on_delete_and_wait_failure(
     monkeypatch.setattr(
         worker_mod,
         "run_executor",
-        lambda *a, **kw: (folder, "task-reg"),
+        lambda *a, **kw: SimpleNamespace(name="task-reg", rollback=Mock()),
     )
     monkeypatch.setattr(worker_mod, "_try_connect_pipe", lambda _: True)
     monkeypatch.setattr(worker_mod, "client_pid", lambda *a, **kw: 4321)
@@ -1027,6 +1028,7 @@ async def test_spawn_local_worker_closes_job_on_delete_and_wait_failure(
     ):
         await worker_mod.spawn(ready, spec, local_worker_sid="S-1-5-21-test")
 
+    remove.assert_called_once_with("task-reg")
     assert len(created) == 1
     assert created[0] not in worker_mod._workers
     job_handle.Close.assert_called_once()

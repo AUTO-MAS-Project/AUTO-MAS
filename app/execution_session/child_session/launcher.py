@@ -1,15 +1,19 @@
 """通过 Task Scheduler 启动子会话执行器，并核验跨会话通道。"""
 
+import asyncio
 import ctypes as C
 import json
 import os
 import subprocess
 import sys
+import time
+import traceback
 from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from ctypes import wintypes as W
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pywintypes
 import win32api
@@ -18,9 +22,11 @@ import win32file
 import win32pipe
 import win32security
 
+from ..errors import SessionCleanupUnconfirmed
 from ..types import ReadySession
 from .diagnostics import DesktopLog, error_fields
 from .native import (
+    SYSTEM32,
     bind,
     checked,
     child_session,
@@ -29,6 +35,7 @@ from .native import (
     process_session,
     session_state,
 )
+from .scheduler_cleanup import finish_cleanup_async, remove_registration
 
 _PIPE_CHUNK_SIZE = 32 * 1024
 
@@ -106,6 +113,101 @@ def _is_local_admin_sid(sid: str) -> bool:
     return is_admin_sid(sid)
 
 
+@contextmanager
+def _com_scope():
+    # pywin32 的主线程初始化快捷路径不是原生嵌套计数；仅在同步调用内持有一份自己的计数。
+    ole = C.WinDLL("ole32", winmode=SYSTEM32)
+    init = bind(ole, "CoInitializeEx", C.c_long, W.LPVOID, W.DWORD)
+    done = bind(ole, "CoUninitialize", None)
+    hr = init(None, 2) & 0xFFFFFFFF  # COINIT_APARTMENTTHREADED
+    changed_mode = hr == 0x80010106  # 已有不同 apartment，本次没有增加计数。
+    if hr not in (0, 1) and not changed_mode:
+        raise OSError(f"scheduler_com_init_failed: {hr:#x}")
+    try:
+        yield
+    except BaseException as error:
+        # 失败回溯中也可能有 Dispatch 局部对象。只清已离开的同步栈帧，保留异常和行号。
+        pending = [error]
+        seen = set()
+        while pending:
+            current = pending.pop()
+            if id(current) in seen:
+                continue
+            seen.add(id(current))
+            if current.__traceback__ is not None:
+                traceback.clear_frames(current.__traceback__)
+            for related in (current.__cause__, current.__context__):
+                if related is not None:
+                    pending.append(related)
+        raise
+    finally:
+        if not changed_mode:
+            done()  # S_OK / S_FALSE 都有一份对应的 CoUninitialize。
+
+
+@dataclass(frozen=True)
+class RunningInstance:
+    name: str
+    guid: str | None
+
+    @_com_scope()
+    def inspect(self, *, stop: bool = False) -> int | None:
+        import win32com.client
+
+        service = win32com.client.Dispatch("Schedule.Service")
+        service.Connect()
+        task = service.GetFolder("\\").GetTask(self.name)
+        instances = task.GetInstances(0)
+        for index in range(1, instances.Count + 1):
+            item = instances.Item(index)
+            if self.guid and str(item.InstanceGuid).casefold() == self.guid.casefold():
+                state = int(item.State)
+                if state in (2, 4) and stop:
+                    item.Stop()
+                # 正在移除的枚举结果不代表退出，交由下一轮确认。
+                return state if state in (2, 4) else None
+        state = int(task.State)
+        # 排队、实例不明或仍有异代实例都不是停止证据。
+        return state if instances.Count == 0 and state in (1, 3) else None
+
+    def rollback(self) -> None:
+        """失败的启动只有在确认实例结束后才可移除注册，否则留给人工复核。"""
+        try:
+            stop_sent = False
+            deadline = time.monotonic() + 5
+            while True:
+                state = self.inspect(stop=not stop_sent)
+                if state in (1, 3):
+                    break
+                if state in (2, 4):
+                    stop_sent = True
+                if time.monotonic() >= deadline:
+                    raise TimeoutError("executor_task_stop_unconfirmed")
+                time.sleep(0.05)
+            remove_registration(self.name)
+        except Exception as exc:
+            raise SessionCleanupUnconfirmed(
+                "local_worker_start_cleanup_unverified"
+            ) from exc
+
+
+async def schedule_executor(launch: Callable[[], RunningInstance]) -> RunningInstance:
+    """在线程内完成同步 COM 操作。取消不能遗失已创建、尚未交给调用者的注册。"""
+    pending = asyncio.create_task(asyncio.to_thread(launch))
+    try:
+        return await asyncio.shield(pending)
+    except asyncio.CancelledError:
+
+        async def rollback_pending() -> None:
+            registration = await pending
+            await asyncio.to_thread(registration.rollback)
+
+        # 即使再次取消也要等注册和回滚结束。清理未确认优先于取消向上传播。
+        await finish_cleanup_async(rollback_pending())
+        raise
+
+
+@_com_scope()
 def run_executor(
     session_id: int,
     *,
@@ -117,9 +219,7 @@ def run_executor(
     log: DesktopLog,
     correlation: str | None = None,
     local_session: ReadySession | None = None,
-    record_running: Callable[[Any], None] | None = None,
-) -> tuple[Any, str]:
-    """仅在计划任务线程中调用，返回的文件夹和运行实例必须在该线程释放。"""
+) -> RunningInstance:
     import pythoncom
     import win32com.client
 
@@ -197,18 +297,26 @@ def run_executor(
     registration = folder.RegisterTaskDefinition(
         name, task, 2, account, pythoncom.Empty, 3, pythoncom.Empty
     )
+    receipt = RunningInstance(name, None)
     try:
         log("scheduled_task_registered")
         # TASK_RUN_USE_SESSION_ID | TASK_RUN_USER_SID
         if local_session is not None:
             verify_local_login(local_session, worker_sid)
         running = registration.RunEx(None, 4 | 8, session_id, worker_sid)
-        if record_running is not None:
-            record_running(running)
-        log("scheduled_task_started")
-    except BaseException:
         try:
-            folder.DeleteTask(name, 0)
+            raw_guid = running.InstanceGuid
+            if not isinstance(raw_guid, str) or not UUID(raw_guid).int:
+                raise ValueError("worker_task_instance_unknown")
+            receipt = RunningInstance(name, raw_guid)
+            log("scheduled_task_started")
+        except BaseException:
+            # UUID 无法取得时仍可停止 RunEx 原样返回的确切实例；绝不 Stop 同名其他实例。
+            running.Stop()
+            raise
+    except BaseException as launch_error:
+        try:
+            receipt.rollback()
         except Exception as cleanup_error:
             log(
                 "scheduler_cleanup_failed",
@@ -216,8 +324,11 @@ def run_executor(
                 launchStage="task_scheduler",
                 **error_fields(cleanup_error),
             )
+            raise SessionCleanupUnconfirmed(
+                "local_worker_start_cleanup_unverified"
+            ) from launch_error
         raise
-    return folder, name
+    return receipt
 
 
 def create_executor_pipe(worker_sid: str | None = None):
