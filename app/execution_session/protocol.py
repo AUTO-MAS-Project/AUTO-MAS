@@ -14,7 +14,7 @@ from pydantic_core import TzInfo
 
 from .errors import SessionUnavailable
 
-VERSION = 6
+VERSION = 4
 STOP_GRACE_SECONDS = 15
 _HEADER = struct.Struct("!I")
 _MAX_MESSAGE = 256 * 1024 * 1024
