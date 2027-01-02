@@ -4,11 +4,12 @@ import {
   type StartupAttempt,
 } from './startupHardware/monitor'
 import { allowedFields } from './startupHardware/summary'
-import * as Sentry from '@sentry/electron/main'
+import type { Event as SentryEvent } from '@sentry/electron/main'
 import { app } from 'electron'
 
 import { isDevelopmentEnvironment } from './instanceConfig'
 import { sanitizeMainSentryEvent } from './sentryPrivacy'
+import { loadMainSentry } from './sentrySdk'
 import type { RendererCrashDetails, RendererReloadResult } from '../rendererCrashRecovery'
 
 const SENTRY_DSN =
@@ -17,12 +18,15 @@ const processStartedAt = performance.now()
 
 type MetricAttributes = Record<string, string | number | boolean>
 
+type MainSentry = ReturnType<typeof loadMainSentry>
+let sentry: MainSentry | undefined
 let sentryStarted = false
 let telemetryGeneration = 0
 
-const isSentryEnabled = () => Sentry.getClient()?.getOptions().enabled === true
+const enabledSentry = () =>
+  sentry?.getClient()?.getOptions().enabled === true ? sentry : undefined
 
-function isStartupFailure(event: Sentry.Event) {
+function isStartupFailure(event: SentryEvent) {
   const outcome = event.tags?.renderer_recovery_outcome
   if (outcome !== undefined) return outcome === 'failure' && event.level === 'error'
   return Boolean(
@@ -49,17 +53,17 @@ class StartupFailureCapture {
   }
 }
 
-function captureMainEvent(event: Sentry.Event) {
+function captureMainEvent(sdk: MainSentry, event: SentryEvent) {
   const hint = isStartupFailure(event)
     ? { data: { startupFailure: new StartupFailureCapture(startupAttempt()) } }
     : undefined
-  Sentry.captureEvent(event, hint)
+  sdk.captureEvent(event, hint)
 }
 
-const startSentry = () => {
+const startSentry = (sdk: MainSentry) => {
   if (isDevelopmentEnvironment()) return
 
-  Sentry.init({
+  sdk.init({
     dsn: SENTRY_DSN,
     release: `auto-mas@${app.getVersion()}`,
     environment: 'production',
@@ -85,7 +89,7 @@ const startSentry = () => {
       let resources: ReturnType<typeof recentResources>
       if (failure instanceof StartupFailureCapture) {
         if (
-          !isSentryEnabled() ||
+          !enabledSentry() ||
           failure.sentryGeneration !== telemetryGeneration ||
           (failure.generation !== null && !isStartupUploadAllowed(failure.generation))
         )
@@ -102,14 +106,15 @@ const startSentry = () => {
     },
     beforeSendTransaction: sanitizeMainSentryEvent,
   })
-  Sentry.setTag('component', 'electron-main')
+  sdk.setTag('component', 'electron-main')
   sentryStarted = true
 }
 
 export const setMainTelemetryEnabled = (enabled: boolean) => {
-  if (isDevelopmentEnvironment()) return
+  if (isDevelopmentEnvironment() || (!enabled && !sentry)) return
 
-  const client = Sentry.getClient()
+  const sdk = (sentry ??= loadMainSentry())
+  const client = sdk.getClient()
   if (client && client.getOptions().enabled !== enabled) telemetryGeneration++
   if (!enabled) {
     if (client) client.getOptions().enabled = false
@@ -119,7 +124,7 @@ export const setMainTelemetryEnabled = (enabled: boolean) => {
   if (client) {
     client.getOptions().enabled = true
   } else if (!sentryStarted) {
-    startSentry()
+    startSentry(sdk)
   }
 }
 
@@ -128,10 +133,11 @@ export const configureMainSentry = (enabled: boolean) => {
 }
 
 export const recordMainCount = (name: string, attributes: MetricAttributes, value = 1) => {
-  if (!isSentryEnabled()) return
+  const sdk = enabledSentry()
+  if (!sdk) return
 
   try {
-    Sentry.metrics.count(name, value, { attributes })
+    sdk.metrics.count(name, value, { attributes })
   } catch {
     // 遥测失败不能影响主流程。
   }
@@ -142,10 +148,11 @@ export const recordMainDuration = (
   durationMs: number,
   attributes: MetricAttributes
 ) => {
-  if (!isSentryEnabled()) return
+  const sdk = enabledSentry()
+  if (!sdk) return
 
   try {
-    Sentry.metrics.distribution(name, durationMs, {
+    sdk.metrics.distribution(name, durationMs, {
       unit: 'millisecond',
       attributes,
     })
@@ -160,15 +167,17 @@ export const observeMainOperation = <T>(
   attributes: MetricAttributes,
   callback: () => Promise<T>
 ): Promise<T> => {
-  if (!isSentryEnabled()) return callback()
-  return Sentry.startSpan({ name, op, attributes }, callback)
+  const sdk = enabledSentry()
+  if (!sdk) return callback()
+  return sdk.startSpan({ name, op, attributes }, callback)
 }
 
 /** Runtime 无法自行上报的桌面准备失败，只使用初始化策略已验证的阶段和错误码。 */
 export function captureStartupHostFailure(stage: string, code: string) {
-  if (!isSentryEnabled() || !startupAttempt()) return
+  const sdk = enabledSentry()
+  if (!sdk || !startupAttempt()) return
   try {
-    captureMainEvent({
+    captureMainEvent(sdk, {
       message: '桌面启动准备失败',
       level: 'error',
       tags: { component: 'electron-main', startup_failure: stage, known_code: code },
@@ -193,10 +202,11 @@ export const recordMainStartup = () => {
  * 崩溃不会自动进 Sentry。这里补一条只带 reason/exitCode 的结构化事件。
  */
 export const captureMainRendererCrash = (details: RendererCrashDetails) => {
-  if (!isSentryEnabled()) return
+  const sdk = enabledSentry()
+  if (!sdk) return
 
   try {
-    captureMainEvent({
+    captureMainEvent(sdk, {
       message: `渲染进程退出: ${details.reason}`,
       level: 'fatal',
       tags: {
@@ -216,13 +226,14 @@ export const captureMainRendererCrash = (details: RendererCrashDetails) => {
 
 /** 与重载开始时的采集代次绑定，关闭再开启也不补报旧尝试。 */
 export const beginMainRendererReload = (details: RendererCrashDetails) => {
-  const client = isSentryEnabled() ? Sentry.getClient() : undefined
+  const sdk = enabledSentry()
+  const client = sdk?.getClient()
   const generation = telemetryGeneration
   return (result: RendererReloadResult) => {
-    if (!client || client !== Sentry.getClient() || generation !== telemetryGeneration) return
-    if (!isSentryEnabled()) return
+    if (!sdk || !client || client !== sdk.getClient() || generation !== telemetryGeneration) return
+    if (!enabledSentry()) return
     try {
-      captureMainEvent({
+      captureMainEvent(sdk, {
         message: `渲染进程重载结果: ${result.outcome}`,
         level:
           result.outcome === 'failure'
