@@ -86,7 +86,7 @@ unregister = Dispatcher.register(protocol.ID_MAIN, "some.type", handle)
 
 ### 出站客户端（第三方进程）
 
-`app/utils/common/websocket.py` 管理后端作为客户端的出站连接（Koishi 通知传输层见 `app/core/notify/channels/koishi/transport.py`）。心跳同样使用协议层 ping/pong；`type=="command"` 的入站消息经 `app/core/ws/command_registry.py` 注册的强类型命令表执行。
+`app/utils/common/websocket.py` 管理后端作为客户端的出站连接（Koishi 通知传输层见 `app/core/notify/channels/koishi/transport.py`）。心跳同样使用协议层 ping/pong；`type=="command"` 的入站消息经 `app/core/ws/commands.py` 注册的强类型命令表执行。
 
 ## 前端用法
 

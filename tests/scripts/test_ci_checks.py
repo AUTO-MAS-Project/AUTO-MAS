@@ -52,6 +52,7 @@ BYPASS_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("e2e/harness.check.mjs", re.compile(r"e2e/harness\.check\.mjs")),
     ("sdk_version.py check-pr", re.compile(r"scripts/sdk_version\.py\s+check-pr\b")),
     ("changelog.py check", re.compile(r"scripts/changelog\.py\s+check\b")),
+    ("check_skills.py", re.compile(r"scripts/check_skills\.py\b")),
     ("check_migrations.py", re.compile(r"scripts/check_migrations\.py\b")),
 )
 
