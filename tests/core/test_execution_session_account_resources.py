@@ -1846,6 +1846,38 @@ async def test_public_group_uses_host_leases_and_releases_after_cancellation(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("stall", ["hello", "run"])
+async def test_worker_initial_write_has_a_deadline(monkeypatch, stall):
+    import asyncio
+    from io import BytesIO
+
+    from app.execution_session import transport
+    from app.execution_session.protocol import encode, read_frame
+
+    _, _, _, runner = await make_runner()
+    reader = asyncio.StreamReader()
+    sent = []
+
+    def write(payload):
+        message = read_frame(BytesIO(payload))
+        sent.append(message["type"])
+        if message["type"] == "hello":
+            reader.feed_data(encode({**message, "type": "ready", "pid": 42}))
+
+    async def drain():
+        if sent[-1] == stall:
+            await asyncio.Event().wait()
+
+    monkeypatch.setattr(transport, "_WRITE_TIMEOUT", 0.02)
+    process = SimpleNamespace(
+        pid=42, stdout=reader, stdin=SimpleNamespace(write=write, drain=drain)
+    )
+    with pytest.raises(SessionUnavailable, match="写入超时"):
+        await asyncio.wait_for(runner.drive(process, {"type": "run"}), 2)
+    assert sent[-1] == stall
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("case", ["integer_keys", "union", "dynamic"])
 async def test_account_values_survive_repeated_leases_and_real_frames(
     case, config_loopback

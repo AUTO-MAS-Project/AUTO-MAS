@@ -13,6 +13,7 @@ from .protocol import STOP_GRACE_SECONDS, VERSION, Frame, packets, receive
 from .provider import WorkerHandle
 from .types import WorkerLaunchSpec
 
+_WRITE_TIMEOUT = 10
 _WORKER_EXIT_TIMEOUT = 5
 
 
@@ -44,10 +45,13 @@ class WorkerChannel(ABC):
         sending = asyncio.Lock()
 
         async def send(message: Frame) -> None:
-            async with sending:
-                for packet in packets(message):
-                    writer.write(packet)
-                    await writer.drain()
+            try:
+                async with asyncio.timeout(_WRITE_TIMEOUT), sending:
+                    for packet in packets(message):
+                        writer.write(packet)
+                        await writer.drain()
+            except TimeoutError as error:
+                raise SessionUnavailable("执行器管道写入超时") from error
 
         async def controls() -> None:
             await self.stop.wait()
@@ -189,6 +193,7 @@ class WorkerChannel(ABC):
                 pass
             await WorkerChannel._force_stop_worker(process)
         except Exception as error:
+            lease.worker_cleanup_failed(process)
             raise SessionCleanupUnconfirmed("worker_cleanup_unverified") from error
 
     @staticmethod
