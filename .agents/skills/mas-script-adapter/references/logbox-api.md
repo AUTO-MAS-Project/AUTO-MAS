@@ -4,4 +4,4 @@
 
 专项固定本次运行的账号快照、词表和交付对象。收尾只交付一次，取消时等待已启动的采集和交付结束。结构化结果直接转换和校验，无需经过文本管道。通知报告由业务选择账号与结果，报告函数仅排版。
 
-宿主日志判定回归见 `tests/task/test_general_log_verdict.py` 与 `tests/utils/test_log_signs.py`。MFW 引擎及其结果回归由 [AUTO-MAS-MaaFW](https://github.com/AUTO-MAS-Project/AUTO-MAS-MaaFW) 维护，其他专项行为在各自仓库验收。
+宿主日志判定回归见 `tests/utils/test_log_signs.py`。MFW 引擎及其结果回归由 [AUTO-MAS-MaaFW](https://github.com/AUTO-MAS-Project/AUTO-MAS-MaaFW) 维护，其他专项行为在各自仓库验收。

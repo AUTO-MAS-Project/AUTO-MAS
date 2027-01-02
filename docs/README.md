@@ -8,7 +8,6 @@
 - [developer-backend.md](developer-backend.md)：借用安装版 Python 环境、精简 worktree 联调与专用测试包。
 - [macos.md](macos.md)：Apple Silicon macOS 源码运行与过渡示例。
 - [scripts/README.md](../scripts/README.md)：`ci_checks.py`、本地打包与 Runtime 联调。
-- [agent-engineering.md](agent-engineering.md)：Agent 协作与确定性约束原则（先改环境再加规则、单一事实源、路径边界与克制注释）。
 
 ## 前端与测试
 
