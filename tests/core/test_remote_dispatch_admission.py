@@ -88,7 +88,12 @@ async def test_locked_remote_binding_controls_dispatch_and_holds_gate(
     )
     await scripts.commit()
     entry = scripts[sid]
-    from app.task.runtime.temporary import preview
+    from app.task.runtime.temporary import (
+        CHILD,
+        can_connect,
+        plan_revision,
+        preview,
+    )
     from tests.support.session_admission import (
         mock_adapter_capability,
         mock_session_catalog,
@@ -114,6 +119,12 @@ async def test_locked_remote_binding_controls_dispatch_and_holds_gate(
         with pytest.raises(ValueError, match="invalid_device"):
             await manager.start(TaskMode.AUTO_PROXY, {0: {"uid": str(qid)}})
         assert manager.idle and not manager.task_handler
+    revision = plan_revision(sid, CHILD, await preview(sid))
+    assert can_connect(sid, revision)
+    original = game.devices.data[did]
+    game.devices.data[did] = GameDeviceEntry.build(uid=did)
+    assert not can_connect(sid, revision)
+    game.devices.data[did] = original
     root, script, user = await create_runtime_tree(script_id=str(sid))
     script.info.execution_session = ExecutionSessionSpec(kind="child_session")
     await script.commit()

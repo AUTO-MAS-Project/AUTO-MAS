@@ -30,10 +30,28 @@ class TemporaryPlanChanged(ValueError):
     """当前计划与用户查看的不一致，不能沿用旧的选择和确认。"""
 
 
-def _binding(entry: object) -> tuple[str, str] | None:
+def _binding(entry: object) -> tuple[object, ...] | None:
+    from app.config import UiVisibility
+    from app.core import Config
+    from app.models.config.game_binding import GameBindingOwner
+
     binding = getattr(entry, "game", None)
     if isinstance(binding, (GameBinding, AccountGameBinding)):
-        return str(binding.game_id), str(binding.device_id)
+        visible = (
+            not isinstance(entry, GameBindingOwner)
+            or entry._ui_visibility("game", "game_id") != UiVisibility.HIDE
+        )
+        ids = str(binding.game_id), str(binding.device_id), visible
+        if binding.game_id in ("-", "@parent"):
+            return ids
+        # 只记录当前对象身份，不读占用状态，也不为未筛选的账号预约设备。
+        game = Config.GameConfig.get(binding.game_id)
+        if game is None:
+            return ids
+        device = (
+            game.devices.get(binding.device_id) if binding.device_id != "-" else None
+        )
+        return (*ids, id(game), game.info.type, id(device))
     return None
 
 

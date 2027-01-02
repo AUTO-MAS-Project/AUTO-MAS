@@ -1846,6 +1846,22 @@ async def test_public_group_uses_host_leases_and_releases_after_cancellation(
 
 
 @pytest.mark.asyncio
+async def test_visibility_invalidates_only_selected_account_scope():
+    from app.task.runtime.temporary import candidate_scope
+
+    task, entry, script, runner = await make_runner()
+    x, y = entry.users.values()
+    before = candidate_scope(None, entry, [x.uid])
+    y.options.show_game = False
+    await y.commit()
+    assert candidate_scope(None, entry, [x.uid]) == before
+    x.options.show_game = False
+    await x.commit()
+    assert x._ui_visibility("game", "game_id") == UiVisibility.HIDE
+    assert candidate_scope(None, entry, [x.uid]) != before
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("case", ["integer_keys", "union", "dynamic"])
 async def test_account_values_survive_repeated_leases_and_real_frames(
     case, config_loopback
