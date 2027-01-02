@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, ref, useId, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { message } from 'ant-design-vue'
 import type { Dayjs } from 'dayjs'
@@ -92,6 +92,9 @@ watch(
 const zoneNote = computed(() =>
   isRemoteWeb ? ` (${t('bootstrap.comp.remoteHostTime', { zone: hostZoneLabel() })})` : ''
 )
+
+const startupDayBoundaryId = useId()
+const startupDayBoundary = computed(() => props.queue.info.StartUpDayBoundary ?? '00:00')
 
 const startupOptions = computed(() => [
   { value: 'Never', label: t('core.queue.never') },
@@ -220,6 +223,16 @@ function onStartupChange(val: QueueConfig_Info['StartUpMode']) {
     ''
   const next = startupOptions.value.find(o => o.value === val)?.label ?? ''
   void props.updateInfo({ StartUpMode: val }, t('core.queue.runOnStart'), prev, next)
+}
+
+function saveStartupDayBoundary(value: string | null) {
+  if (value && value !== startupDayBoundary.value)
+    void props.updateInfo(
+      { StartUpDayBoundary: value },
+      t('core.queue.startupDayBoundary'),
+      startupDayBoundary.value,
+      value
+    )
 }
 
 function onAfterChange(val: PowerSignal) {
@@ -432,6 +445,20 @@ async function onExtraScriptSave(key: string, value: boolean | string) {
         :aria-label="t('core.queue.runOnStart')"
         @change="(val: string | number) => onStartupChange(val as QueueConfig_Info['StartUpMode'])"
       />
+      <template v-if="queue.info.StartUpMode === 'DailyFirst'">
+        <h4>
+          <label :for="startupDayBoundaryId">{{ t('core.queue.startupDayBoundary') }}</label>
+        </h4>
+        <a-time-picker
+          :id="startupDayBoundaryId"
+          :value="startupDayBoundary"
+          :allow-clear="false"
+          format="HH:mm"
+          value-format="HH:mm"
+          @change="saveStartupDayBoundary"
+        />
+        <small class="context">{{ t('core.queue.startupDayBoundaryHint') }}</small>
+      </template>
     </div>
 
     <div class="field">
