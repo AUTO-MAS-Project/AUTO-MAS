@@ -472,7 +472,7 @@ async def test_remote_download_owners_are_separate(manager, monkeypatch):
     """同一托管的不同执行轮次也只拥有各自登记的下载。"""
     import app.core as core
     from app.execution_session.errors import SessionUnavailable
-    from app.execution_session.remote_runner import RemoteL3Runner
+    from app.task.runtime.host import RemoteL3Runner
 
     monkeypatch.setattr(core, "Downloads", manager)
     script = SimpleNamespace(uid="same-script")

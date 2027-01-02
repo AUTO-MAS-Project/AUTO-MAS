@@ -10,11 +10,11 @@ import pytest
 
 import app.core as core
 from app.core.notify.manager import NotificationManager
-from app.execution_session.remote_runner import RemoteL3Runner, project_worker_script
-from app.execution_session.rpc_bridge import Accounts, Notifications
 from app.models.config import GlobalConfig
 from app.models.notification.channel import DispatchResult
 from app.models.task import TaskItem, TaskScriptItem, TaskUserItem
+from app.task.runtime.clients import Accounts, Notifications
+from app.task.runtime.host import RemoteL3Runner
 
 
 @pytest.mark.asyncio
@@ -24,7 +24,6 @@ async def test_signal_notifications_in_account_scope(
     isolated_app_paths, monkeypatch, package, signal, tmp_path, config_loopback
 ):
     import auto_mas_core.notify as sdk
-    from maafw_interface.host import lifecycle
     from maafw_interface.host.services import Reply
     from maafw_interface.runner.models import (
         SERVER_MAINTENANCE,
@@ -61,7 +60,7 @@ async def test_signal_notifications_in_account_scope(
         ]
     )
     runner = RemoteL3Runner(node, entry)
-    child = decl.script_type.build(uid=entry.uid, payload=project_worker_script(entry))
+    child = decl.script_type.build(uid=entry.uid)
     await child.activate()
     setting = GlobalConfig.build(payload={"Notify": {"SendTaskResultTime": "仅失败时"}})
     await setting.activate()
@@ -81,18 +80,15 @@ async def test_signal_notifications_in_account_scope(
     monkeypatch.setattr(host, "dispatch_task_notification", deliver)
 
     class Loopback:
-        statistics = set()
-
         async def call(self, method, **data):
             return await runner.dispatch(method, data)
 
         close_owner = Mock()
 
     bridge = config_loopback(Loopback(), runner)
-    monkeypatch.setattr(sdk, "Notify", Notifications(bridge, global_statistics=False))
-    monkeypatch.setattr(lifecycle, "is_worker", lambda: True)
+    monkeypatch.setattr(sdk, "Notify", Notifications(bridge))
     manager = decl.expander_class(node, child)
-    manager.account_scope = Accounts(bridge, decl.user_type, script_entry=child).open
+    accounts = Accounts(bridge, decl.user_type, script_entry=child)
     manager._check = AsyncMock(return_value="Pass")
     if package == "m9a_adapter":
         services = importlib.import_module(package + ".services")
@@ -148,9 +144,12 @@ async def test_signal_notifications_in_account_scope(
         return worker
 
     manager.build_worker = build_worker
-    await manager.run()
+    from app.task.runtime.services import bind_account_leases
+
+    with bind_account_leases(accounts):
+        await manager.run()
     assert manager.error is None
-    assert not bridge.statistics and not child.users and not runner._held
+    assert not child.users and not runner._held
     assert [(t, locked, mounted) for t, locked, mounted, _ in deliveries] == [
         ([names[0]], [names[0]], [names[0]]),
         ([names[1]], [names[1]], [names[1]]),

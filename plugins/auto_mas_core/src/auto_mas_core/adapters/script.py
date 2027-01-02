@@ -1,10 +1,8 @@
 from app.plugin.base.script import (
-    ExecutionSessionCheckContext,
-    ExecutionSessionCheckReason,
-    ExecutionSessionProbe,
     FirstAccountMode,
     ScriptAdapterPlugin,
     ScriptTypeDecl,
+    UnsupportedExecutionSession,
 )
 from app.task import (
     MODE_WORKERS,
@@ -25,9 +23,6 @@ from app.task.run_flow import (
 from app.task.user_expander import ScriptSkip
 
 __all__ = [
-    "ExecutionSessionCheckContext",
-    "ExecutionSessionCheckReason",
-    "ExecutionSessionProbe",
     "FirstAccountMode",
     "MODE_WORKERS",
     "AutoProxyWorker",
@@ -38,6 +33,7 @@ __all__ = [
     "UserExpander",
     "ScriptSkip",
     "ScriptTypeDecl",
+    "UnsupportedExecutionSession",
     "RunPoint",
     "begin_attempt",
     "game_update_result",

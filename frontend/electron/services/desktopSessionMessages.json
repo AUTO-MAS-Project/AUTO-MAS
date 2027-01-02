@@ -2,8 +2,10 @@
   "zh-CN": {
     "optionDisabledReason": {
       "mode_mismatch": "当前会话模式不匹配",
+      "plugin_unsupported": "此插件不支持该执行会话",
       "unsupported": "当前平台或托管配置不支持",
-      "unavailable": "目标暂不可用"
+      "unavailable": "目标暂不可用",
+      "invalid_device": "请检查客户端游戏和设备绑定。"
     },
     "childSwitch": {
       "enabled": "桌面分身状态：已启用，未创建分身",
@@ -244,8 +246,10 @@
     "tryRepair": "尝试修复环境",
     "authenticationDetail": "Windows 安全事件 4625 · {time} · 状态 {status} / {substatus}",
     "reasons": {
+      "plugin_unsupported": "此插件不支持该执行会话",
       "unsupported_config": "当前托管配置不支持桌面分身。",
-      "plugin_unavailable": "托管插件当前不可用。"
+      "plugin_unavailable": "托管插件当前不可用。",
+      "invalid_device": "请检查客户端游戏和设备绑定。"
     },
     "dispatchReasons": {
       "environment_change_pending": "后端正在准备重启或变更环境，请稍后再派发任务。",
@@ -283,8 +287,10 @@
   "en-US": {
     "optionDisabledReason": {
       "mode_mismatch": "Not in the current session mode",
+      "plugin_unsupported": "This plugin does not support this execution session",
       "unsupported": "Not supported by this platform or script setup",
-      "unavailable": "Temporarily unavailable"
+      "unavailable": "Temporarily unavailable",
+      "invalid_device": "Check the game client and device binding."
     },
     "childSwitch": {
       "enabled": "Desktop session: Enabled, no session yet",
@@ -525,8 +531,10 @@
     "tryRepair": "Try to repair environment",
     "authenticationDetail": "Windows Security event 4625 · {time} · Status {status} / {substatus}",
     "reasons": {
+      "plugin_unsupported": "This plugin does not support this execution session",
       "unsupported_config": "This script configuration does not support Desktop Session.",
-      "plugin_unavailable": "The script adapter is currently unavailable."
+      "plugin_unavailable": "The script adapter is currently unavailable.",
+      "invalid_device": "Check the game client and device binding."
     },
     "dispatchReasons": {
       "environment_change_pending": "The backend is preparing to restart or change its environment. Try starting the task again later.",
@@ -564,8 +572,10 @@
   "ja-JP": {
     "optionDisabledReason": {
       "mode_mismatch": "現在のセッションモードでは選択できません",
+      "plugin_unsupported": "このプラグインはこの実行セッションに対応していません",
       "unsupported": "このプラットフォームまたはスクリプト設定には対応していません",
-      "unavailable": "一時的に利用できません"
+      "unavailable": "一時的に利用できません",
+      "invalid_device": "ゲームクライアントとデバイスの設定を確認してください。"
     },
     "childSwitch": {
       "enabled": "デスクトップ分身の状態：有効、未作成",
@@ -806,8 +816,10 @@
     "tryRepair": "環境の修復を試みる",
     "authenticationDetail": "Windows セキュリティイベント 4625 · {time} · 状態 {status} / {substatus}",
     "reasons": {
+      "plugin_unsupported": "このプラグインはこの実行セッションに対応していません",
       "unsupported_config": "現在のスクリプト設定ではデスクトップ分身を使用できません。",
-      "plugin_unavailable": "現在、スクリプトプラグインを利用できません。"
+      "plugin_unavailable": "現在、スクリプトプラグインを利用できません。",
+      "invalid_device": "ゲームクライアントとデバイスの設定を確認してください。"
     },
     "dispatchReasons": {
       "environment_change_pending": "バックエンドの再起動または環境変更を準備しています。しばらくしてからタスクを開始してください。",
@@ -845,8 +857,10 @@
   "zh-TW": {
     "optionDisabledReason": {
       "mode_mismatch": "目前會話模式不符",
+      "plugin_unsupported": "此外掛不支援此執行工作階段",
       "unsupported": "目前平台或代管設定不支援",
-      "unavailable": "目標暫時無法使用"
+      "unavailable": "目標暫時無法使用",
+      "invalid_device": "請檢查用戶端遊戲和裝置綁定。"
     },
     "childSwitch": {
       "enabled": "桌面分身狀態：已啟用，尚未建立分身",
@@ -1087,8 +1101,10 @@
     "tryRepair": "嘗試修復環境",
     "authenticationDetail": "Windows 安全事件 4625 · {time} · 狀態 {status} / {substatus}",
     "reasons": {
+      "plugin_unsupported": "此外掛不支援此執行工作階段",
       "unsupported_config": "當前託管配置不支援桌面分身。",
-      "plugin_unavailable": "託管外掛當前不可用。"
+      "plugin_unavailable": "託管外掛當前不可用。",
+      "invalid_device": "請檢查用戶端遊戲和裝置綁定。"
     },
     "dispatchReasons": {
       "environment_change_pending": "後端正在準備重啟或變更環境，請稍後再派發任務。",
@@ -1126,8 +1142,10 @@
   "de-DE": {
     "optionDisabledReason": {
       "mode_mismatch": "Nicht im aktuellen Sitzungsmodus verfügbar",
+      "plugin_unsupported": "Dieses Plugin unterstützt diese Ausführungssitzung nicht",
       "unsupported": "Von dieser Plattform oder Skriptkonfiguration nicht unterstützt",
-      "unavailable": "Vorübergehend nicht verfügbar"
+      "unavailable": "Vorübergehend nicht verfügbar",
+      "invalid_device": "Bitte Spielclient und Gerätezuordnung prüfen."
     },
     "childSwitch": {
       "enabled": "Desktopsitzung: aktiviert, noch keine Sitzung",
@@ -1368,8 +1386,10 @@
     "tryRepair": "Versuchen Sie, Umgebung zu reparieren",
     "authenticationDetail": "Windows-Sicherheitsereignis 4625 · {time} · Status {status} / {substatus}",
     "reasons": {
+      "plugin_unsupported": "Dieses Plugin unterstützt diese Ausführungssitzung nicht",
       "unsupported_config": "Diese Skript-Konfiguration unterstützt keine Desktop-Sitzung.",
-      "plugin_unavailable": "Der Script-Adapter ist derzeit nicht verfügbar."
+      "plugin_unavailable": "Der Script-Adapter ist derzeit nicht verfügbar.",
+      "invalid_device": "Bitte Spielclient und Gerätezuordnung prüfen."
     },
     "dispatchReasons": {
       "environment_change_pending": "Das Backend bereitet sich darauf vor, seine Umgebung neu zu starten oder zu ändern. Versuchen Sie die Aufgabe später erneut zu starten.",
@@ -1407,8 +1427,10 @@
   "sv-SE": {
     "optionDisabledReason": {
       "mode_mismatch": "Inte tillgänglig i det aktuella sessionsläget",
+      "plugin_unsupported": "Det här insticksprogrammet stöder inte den här körsessionen",
       "unsupported": "Stöds inte av plattformen eller skriptinställningarna",
-      "unavailable": "Tillfälligt otillgänglig"
+      "unavailable": "Tillfälligt otillgänglig",
+      "invalid_device": "Kontrollera spelklienten och enhetskopplingen."
     },
     "childSwitch": {
       "enabled": "Skrivbordssession: aktiverad, ingen session ännu",
@@ -1649,8 +1671,10 @@
     "tryRepair": "Försök att reparera miljön",
     "authenticationDetail": "Windows Security händelse 4625 · {time} · Status {status} / {substatus}",
     "reasons": {
+      "plugin_unsupported": "Det här insticksprogrammet stöder inte den här körsessionen",
       "unsupported_config": "Denna skriptkonfiguration stöder inte Desktop Session.",
-      "plugin_unavailable": "Skript adaptern är för närvarande inte tillgänglig."
+      "plugin_unavailable": "Skript adaptern är för närvarande inte tillgänglig.",
+      "invalid_device": "Kontrollera spelklienten och enhetskopplingen."
     },
     "dispatchReasons": {
       "environment_change_pending": "Backend förbereder sig för att starta om eller ändra sin miljö. Försök att starta uppgiften igen senare.",

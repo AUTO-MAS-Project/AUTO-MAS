@@ -8,8 +8,8 @@ from datetime import datetime
 
 from app.config import ConfigError, config_manager
 from app.core import Config
-from app.execution_session.services import service as _runtime_service
 from app.services import game_maintenance as _service_game_maintenance
+from app.task.runtime.services import service as _runtime_service
 
 
 def _read_cache() -> _service_game_maintenance.MaintenanceCache:

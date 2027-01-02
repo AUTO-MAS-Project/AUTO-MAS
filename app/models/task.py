@@ -34,8 +34,10 @@ from app.config import (
     virtual_field,
 )
 from app.config.signals import ConfigEvent, FieldChangeEvent
-from app.execution_session import ExecutionSessionSpec
-from app.execution_session.types import ExecutionSessionFallback
+from app.execution_session import ExecutionSessionSpec as _ExecutionSessionSpec
+from app.execution_session.types import (
+    ExecutionSessionFallback as _ExecutionSessionFallback,
+)
 from app.models.notification.report import TaskNotificationState
 from app.task.selection import current_schedule_day, runs_on_day
 from app.utils.common.log_flow.observation import (
@@ -318,10 +320,10 @@ class TaskUserItem(RuntimeEntry):
 
 class TaskScriptItem(RuntimeEntry):
     class Info(ConfigGroup):
-        execution_session: ExecutionSessionSpec = Field(
-            default_factory=ExecutionSessionSpec
+        execution_session: _ExecutionSessionSpec = Field(
+            default_factory=_ExecutionSessionSpec
         )
-        execution_session_fallback: ExecutionSessionFallback | None = None
+        execution_session_fallback: _ExecutionSessionFallback | None = None
         script_id: str = ""
         script_type: str = ""
         name: str = ""
@@ -813,7 +815,7 @@ async def _info_changed(sender: object, event: ConfigEvent) -> None:
         return
     # 绑定随模型导入完成；仅执行回调时访问宿主，避免 WS 契约反向导入模型形成循环。
     from app.core import Publisher
-    from app.execution_session.services import is_worker
+    from app.task.runtime.services import is_worker
 
     if is_worker():
         return
@@ -858,7 +860,7 @@ async def _log_changed(sender: object, event: ConfigEvent) -> None:
     root = node.root
     if not isinstance(root, TaskItem):
         return
-    from app.execution_session.services import is_worker
+    from app.task.runtime.services import is_worker
 
     if is_worker():
         return
@@ -913,7 +915,7 @@ async def _log_changed(sender: object, event: ConfigEvent) -> None:
 
 async def _emit_task_log_locked(root: TaskItem, *, force_replace: bool = False) -> None:
     """在持有 ``root._log_emit_lock`` 时按当前日志源发布增量或替换帧。"""
-    from app.execution_session.services import is_worker
+    from app.task.runtime.services import is_worker
 
     if is_worker():
         return

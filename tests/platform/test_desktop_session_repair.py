@@ -605,6 +605,52 @@ def test_security_event_matches_current_local_rdp_attempt():
     )
 
 
+@pytest.mark.parametrize("fail_rollback", [False, True])
+def test_failed_restore_reparks_same_attachment_and_retries_unconfirmed_state(
+    fail_rollback,
+):
+    from app.execution_session.child_session.viewer import RdpViewer
+
+    viewer = RdpViewer(
+        port=0,
+        size=(1920, 1080),
+        owner=None,
+        bounds=(0, 0, 800, 450),
+        report=lambda *a, **k: None,
+        tick=lambda: None,
+        on_connected=lambda: None,
+    )
+    viewer.owner = 10
+    viewer.iconic = lambda hwnd: False
+    viewer.show = lambda *args: None
+    parked = []
+
+    def embed(value, *, force=False):
+        viewer.embedded = value
+
+    def position(bounds):
+        assert viewer.embedded
+        raise OSError("position")
+
+    def park():
+        parked.append(True)
+        if fail_rollback and len(parked) == 1:
+            raise OSError("park")
+        viewer.embedded = False
+
+    viewer._embed = embed
+    viewer.position = position
+    viewer._park = park
+    with pytest.raises(OSError):
+        viewer.set_window_state("visible")
+    assert parked and not viewer.embedded
+    viewer.set_window_state("hidden")
+    assert len(parked) == (2 if fail_rollback else 1)
+    viewer.position = lambda bounds: None
+    viewer.set_window_state("visible")
+    assert viewer.embedded and viewer.window_state == "visible"
+
+
 def test_preview_recovers_behind_chromium_without_pointer_input(monkeypatch):
     from app.execution_session.child_session import viewer as module
 

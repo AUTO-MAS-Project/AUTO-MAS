@@ -17,6 +17,7 @@ from app.models.config import (
     ScriptEntry,
     UserEntry,
 )
+from app.models.task import TaskMode
 from app.plugin.base.extension import ExtensionPlugin
 from app.plugin.base.game import GameAdapterPlugin
 from app.plugin.base.script import ScriptAdapterPlugin, ScriptTypeDecl
@@ -61,9 +62,9 @@ async def test_registry_provided_script(monkeypatch, with_plan):
             expander_class=Demo15Expander,
             plan_type=Demo15PlanConfig if with_plan else None,
             activity_game="arknights" if with_plan else None,
-            execution_session_check=None
+            supported_modes=(TaskMode.SCRIPT_VIEW,)
             if with_plan
-            else lambda config, context: "unsupported_config",
+            else (TaskMode.AUTO_PROXY,),
         )
 
     registry = PluginRegistryCollection.build()

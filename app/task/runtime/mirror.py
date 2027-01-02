@@ -4,10 +4,9 @@ from typing import TYPE_CHECKING, Any
 
 from app.config import ConfigCollection
 from app.config.core.node import ConfigNode
+from app.execution_session.errors import SessionUnavailable
+from app.execution_session.protocol import Frame
 from app.models.task import TaskItem, TaskScriptItem, TaskUserItem
-
-from .errors import SessionUnavailable
-from .protocol import Frame
 
 if TYPE_CHECKING:
     from .config_client import ConfigClient
