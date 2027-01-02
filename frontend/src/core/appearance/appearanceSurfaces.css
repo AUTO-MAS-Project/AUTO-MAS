@@ -196,8 +196,10 @@ html.appearance-background-custom .content-area .settings-shell-header {
   padding: 16px 16px 0;
 }
 
-html.appearance-background-custom .content-area .settings-tabs > .ant-tabs-nav {
+html.appearance-background-custom .content-area .settings-tabs > .ant-tabs-nav,
+html.appearance-background-custom .content-area .tools-tabs > .ant-tabs-nav {
   padding-inline: 16px;
+  background-color: var(--app-appearance-surface-bg);
 }
 
 html.appearance-background-custom .content-area .settings-section-navigation {
@@ -234,7 +236,7 @@ html.appearance-background-custom
   > th:not(:where(.ant-modal *, .ant-drawer *)),
 html.appearance-background-custom
   .content-area
-  :is(.community-tabs, .tools-tabs, .cultivation-tabs)
+  :is(.community-tabs, .cultivation-tabs)
   .ant-tabs-nav
   .ant-tabs-tab-active {
   background-color: var(--ant-color-fill-secondary);

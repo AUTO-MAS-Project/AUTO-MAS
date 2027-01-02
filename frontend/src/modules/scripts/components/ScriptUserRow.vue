@@ -89,23 +89,23 @@ const getPasswordDisplayText = (user: ScriptListUser): string => {
       <div class="user-details-row">
         <div class="user-name-section">
           <span class="user-name">{{ user.info.name }}</span>
-          <a-button
+          <a-tag
             v-if="user.showAccount"
-            type="link"
-            size="small"
+            color="processing"
+            class="clickable-tag"
             @click="handleUserIdClick(user)"
           >
             {{ getUserIdDisplayText(user) }}
-          </a-button>
+          </a-tag>
 
-          <a-button
+          <a-tag
             v-if="user.info.password !== undefined"
-            type="link"
-            size="small"
+            color="processing"
+            class="clickable-tag"
             @click="handlePasswordClick(user)"
           >
             {{ getPasswordDisplayText(user) }}
-          </a-button>
+          </a-tag>
 
           <span v-if="getUserConfigSummary(user)" class="user-config-summary">
             {{ getUserConfigSummary(user) }}
@@ -121,6 +121,7 @@ const getPasswordDisplayText = (user: ScriptListUser): string => {
             :title="tag.text"
             :class="['info-tag']"
             :color="tag.color"
+            :bordered="false"
           >
             {{ tag.text }}
           </a-tag>
@@ -136,7 +137,7 @@ const getPasswordDisplayText = (user: ScriptListUser): string => {
         :model-value="Boolean(user.info.enabled)"
         @change="handleToggleUserStatus(user)"
       />
-      <a-button type="default" size="middle" class="app-tonal-button" @click="handleEditUser(user)">
+      <a-button type="default" size="middle" @click="handleEditUser(user)">
         <template #icon>
           <EditOutlined />
         </template>

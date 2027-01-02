@@ -19,7 +19,7 @@ const canView = computed(() => props.actions.includes('view'))
   <a-dropdown-button
     v-if="canEdit && canView"
     class="config-source-action"
-    :size="compact ? 'middle' : 'large'"
+    size="middle"
     :trigger="['click']"
     :disabled="disabled"
     @click="$emit('start', 'config')"
@@ -38,7 +38,7 @@ const canView = computed(() => props.actions.includes('view'))
   <a-button
     v-else-if="canEdit || canView"
     class="config-source-action"
-    :size="compact ? 'middle' : 'large'"
+    size="middle"
     :disabled="disabled"
     @click="$emit('start', canEdit ? 'config' : 'view')"
   >

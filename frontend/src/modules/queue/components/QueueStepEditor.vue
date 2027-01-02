@@ -351,7 +351,6 @@ const shortDayFallback = (day: string, index: number) =>
         :loading="sessionQuery.isPending.value"
         :disabled="disabled || sessionQuery.isPending.value"
         :status="sessionQuery.isError.value ? 'error' : undefined"
-        size="large"
         style="width: 100%"
         @change="(val: string) => onSessionChange(val)"
       />

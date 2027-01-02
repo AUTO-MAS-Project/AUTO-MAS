@@ -354,49 +354,12 @@ onDeactivated(() => {
   opacity: 1;
 }
 
-/* 自定义标签页操作按钮 */
+/* 标签页右侧操作按钮组 */
 .tab-actions {
   display: flex;
   align-items: center;
   gap: 4px;
   margin-left: 8px;
-}
-
-.tab-action-btn {
-  width: 32px;
-  height: 32px;
-  border: 1px solid var(--ant-color-border);
-  border-radius: 6px;
-  background-color: var(--app-background-card-elevated-bg, var(--ant-color-bg-container));
-  color: var(--ant-color-text);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  transition: all 0.2s;
-}
-
-.tab-action-btn:hover {
-  border-color: var(--ant-color-primary);
-  color: var(--ant-color-primary);
-}
-
-.tab-add-btn {
-  border-color: var(--ant-color-border);
-}
-
-.tab-add-btn:hover {
-  border-color: var(--ant-color-primary);
-  color: var(--ant-color-primary);
-}
-
-.tab-remove-btn:disabled {
-  opacity: 0.4;
-  cursor: not-allowed;
-}
-
-.tab-remove-btn:disabled:hover {
-  border-color: var(--ant-color-border);
-  color: var(--ant-color-text-disabled);
 }
 
 /* 任务卡片统一容器 */

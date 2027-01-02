@@ -67,7 +67,7 @@ export type ScriptCardAction = 'startConfig' | 'viewConfig' | 'edit' | 'addUser'
       <div class="script-details">
         <h3 class="script-name">{{ script.name }}</h3>
         <div class="script-summary">
-          <a-tag class="script-type">
+          <a-tag :bordered="false" class="script-type">
             {{ getScriptTypeLabel(script) }}
           </a-tag>
           <!-- 收起后也能看出这个托管下有几个账号 -->

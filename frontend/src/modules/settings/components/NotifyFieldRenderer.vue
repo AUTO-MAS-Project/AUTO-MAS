@@ -64,7 +64,6 @@ const onInputSave = (event: FocusEvent) => {
       :options="selectOptions"
       :disabled="disabled"
       :placeholder="placeholder"
-      size="large"
       @change="(next: unknown) => emit('save', next)"
     />
     <a-textarea
@@ -82,7 +81,6 @@ const onInputSave = (event: FocusEvent) => {
       :value="(value as string | undefined) ?? ''"
       :disabled="disabled"
       :placeholder="placeholder"
-      size="large"
       autocomplete="new-password"
       @blur="onInputSave"
     />
@@ -92,7 +90,6 @@ const onInputSave = (event: FocusEvent) => {
       :value="(value as string | undefined) ?? ''"
       :disabled="disabled"
       :placeholder="placeholder"
-      size="large"
       @blur="onInputSave"
     />
   </div>
