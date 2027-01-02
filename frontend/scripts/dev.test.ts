@@ -95,6 +95,43 @@ test('a Runtime with an incorrect checksum is not cached', async () => {
   }
 })
 
+test('development Runtime decouples trusted checksums from proxy fallback sources', async () => {
+  const directory = mkdtempSync(path.join(tmpdir(), 'auto-mas-dev-runtime-'))
+  const root = path.join(directory, 'frontend')
+  const binary = Buffer.from('runtime fallback fixture')
+  const checksum = createHash('sha256').update(binary).digest('hex')
+  const requested: string[] = []
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (url: string) => {
+      requested.push(url)
+      if (url.endsWith('SHA256SUMS.txt')) {
+        return url.includes('cnb.cool')
+          ? new Response(`${checksum}  auto-mas-runtime-v1.2.3.exe\n`)
+          : new Response('should not ask proxy for sums', { status: 500 })
+      }
+      if (url.includes('cnb.cool')) return new Response('unavailable', { status: 503 })
+      if (url.includes('gh-proxy.com') && !url.includes('cdn.') && !url.includes('edgeone.')) {
+        return new Response('tampered binary')
+      }
+      if (url.includes('cdn.gh-proxy.com')) return new Response(binary)
+      return new Response('unexpected', { status: 500 })
+    })
+  )
+  try {
+    mkdirSync(path.join(directory, 'res'))
+    writeFileSync(path.join(directory, 'res/runtime-version.txt'), 'v1.2.3\n')
+    const env: NodeJS.ProcessEnv = {}
+    await ensureDevelopmentRuntime(root, env, 'win32')
+    expect(readFileSync(env.AUTO_MAS_RUNTIME_EXE!)).toEqual(binary)
+    expect(requested.filter(url => url.endsWith('SHA256SUMS.txt'))).toHaveLength(1)
+    expect(requested.some(url => url.includes('cdn.gh-proxy.com'))).toBe(true)
+  } finally {
+    vi.unstubAllGlobals()
+    rmSync(directory, { recursive: true, force: true })
+  }
+})
+
 test('Windows development fills missing RDP directories without replacing local builds', async () => {
   const root = mkdtempSync(path.join(tmpdir(), 'auto-mas-dev-rdp-'))
   const resources = path.join(root, 'portable package', 'resources')

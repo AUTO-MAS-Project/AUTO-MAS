@@ -65,6 +65,27 @@ import {
 } from './startupHealth'
 const logger = getLogger('后端服务')
 
+/** 为开发环境常见 `.venv` 故障提供直接可执行的人话提示，其余错误保持原样。 */
+export function formatRuntimeStartErrorMessage(
+  code: string | undefined,
+  details: Record<string, unknown> | undefined,
+  fallback: string
+): string {
+  if (
+    code === 'ENVIRONMENT_BROKEN' &&
+    details?.mode === 'development' &&
+    details?.field === '.venv'
+  ) {
+    if (details.reason === 'missing') {
+      return '开发虚拟环境 .venv 不存在。请在仓库根目录运行 uv sync --locked 创建后再启动。'
+    }
+    if (details.reason === 'reparse_point') {
+      return '开发虚拟环境 .venv 不能是符号链接或目录联接。请删除该链接后在仓库根目录运行 uv sync --locked 创建实体目录，或改用分离调试模式（main.py + vp run dev:frontend）。'
+    }
+  }
+  return fallback
+}
+
 export function resolveUpgradeBackupVersion(mode: RuntimeLaunchConfig['mode']): string | undefined {
   if (mode !== 'managed' || isDevelopmentEnvironment() || getBackendOwnership() !== 'owned')
     return undefined
@@ -227,6 +248,8 @@ export class BackendService {
   private automaticExitObserver?: (request: OwnedAutomaticApplicationExit) => Promise<boolean>
   private managedBackend?: ManagedBackendObservation
   private activationPending: false | 'normal' | 'handoff' = false
+  // 后端明确报告业务初始化失败时保留首条结果，避免重复重试时再去等放行确认超时把真因盖住。
+  private lastBusinessFailure: BackendStartResult | null = null
   private runtimeCommit?: string
   private runtimeBaseUrl: string | null = null
   private startingRuntimeHandle: RuntimeSuperviseHandle | null = null
@@ -518,9 +541,11 @@ export class BackendService {
         return this.activationUnconfirmed('受管操作等待结算确认，暂不可放行自动业务')
       }
       if (this.activationPending === 'normal') {
+        if (this.lastBusinessFailure) return this.lastBusinessFailure
         try {
           await this.confirmAutomaticWork(this.runtimeHandle, 'status')
           this.activationPending = false
+          this.lastBusinessFailure = null
           scheduledWakeupBackendReady()
           return { success: true }
         } catch (error) {
@@ -1042,11 +1067,24 @@ export class BackendService {
           return { success: true }
         }
         try {
-          // 后端明确报告业务初始化失败时保留监督句柄和原有诊断入口。
-          if (businessFailure)
-            throw new Error(businessFailure.backgroundError || '插件或业务初始化失败')
+          // 后端明确报告业务初始化失败时保留监督句柄和原有诊断入口，并记住首条失败原因。
+          if (businessFailure) {
+            const message =
+              businessFailure.backgroundError ||
+              businessFailure.businessFailure?.message ||
+              '插件或业务初始化失败'
+            logger.error(`无法确认自动业务放行：${message}`)
+            const failure = this.activationUnconfirmed(
+              message,
+              this.formatRuntimeStartupLogs(stdoutLines, stderrLines),
+              businessFailure.businessFailure
+            )
+            this.lastBusinessFailure = failure
+            return failure
+          }
           await this.confirmAutomaticWork(handle, 'activate')
           this.activationPending = false
+          this.lastBusinessFailure = null
         } catch (error) {
           const message = error instanceof Error ? error.message : String(error)
           logger.error(`无法确认自动业务放行：${message}`)
@@ -1172,7 +1210,11 @@ export class BackendService {
     if (activation === 'pending') await this.confirmAutomaticWork(handle, 'activate')
   }
 
-  private activationUnconfirmed(error: string, logs?: string): BackendStartResult {
+  private activationUnconfirmed(
+    error: string,
+    logs?: string,
+    businessFailure?: StartupHealth['businessFailure']
+  ): BackendStartResult {
     return {
       success: false,
       code: 'BACKEND_ACTIVATION_UNKNOWN',
@@ -1180,6 +1222,7 @@ export class BackendService {
       remediation: ['open-log'],
       error,
       logs,
+      ...(businessFailure ? { businessFailure } : {}),
       runtimeFailure: { command: 'backend supervise', activationRequested: true },
     }
   }
@@ -1444,6 +1487,7 @@ export class BackendService {
     this.runtimeGeneration = null
     this.managedBackend = undefined
     this.activationPending = false
+    this.lastBusinessFailure = null
     this.runtimeBaseUrl = null
     this.runtimeCommit = undefined
     this.startTime = null
@@ -1507,7 +1551,11 @@ export class BackendService {
         reason.stderr,
         otherLines
       )
-      const message = reason.result.message || `后端在就绪前结束（${reason.code}）`
+      const message = formatRuntimeStartErrorMessage(
+        reason.code,
+        reason.result.details,
+        reason.result.message || `后端在就绪前结束（${reason.code}）`
+      )
       logger.error(`后端服务启动失败: ${reason.code} ${message}`)
       return {
         success: false,

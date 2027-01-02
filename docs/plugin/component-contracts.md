@@ -27,7 +27,7 @@
 
 ## 2. `@auto-mas/ui`（21 个导出，不认 `panel`）
 
-构成：以 `frontend/src/components/ui/index.ts` 的公开导出为准，共 21 个（`ProgramUpdateSettings`、`ScriptHardTimeoutField`、`ScriptRunLimitField`、`UpdatePackageMode` 与 `MirrorCdkStatusHint` 已全部归位到 `frontend/src/components/ui/`）。`SettingToggleButton` 在 `components/SettingToggleButton.vue`，只给宿主内部使用，**不是** `@auto-mas/ui` 的公开导出，不要写进插件契约。
+构成：以 `frontend/src/shared/ui/index.ts` 的公开导出为准，共 21 个（`ProgramUpdateSettings`、`ScriptHardTimeoutField`、`ScriptRunLimitField`、`UpdatePackageMode` 与 `MirrorCdkStatusHint` 位于 `frontend/src/shared/ui/`）。`SettingToggleButton` 在 `components/SettingToggleButton.vue`，只给宿主内部使用，**不是** `@auto-mas/ui` 的公开导出，不要写进插件契约。
 
 ### 2.1 写入型控件（有状态）
 
@@ -76,7 +76,7 @@
 
 ### 4.1 `createCustomControl(spec)`
 
-`frontend/src/host/pluginControls.ts:98`（358 行）。
+`frontend/src/plugin-panel/pluginControls.ts:99`（375 行）。
 
 传入：「name」（须匹配 `/^[a-z0-9][a-z0-9_-]{1,63}$/`）· `component: Component` · `valueType`（string / number / boolean / array / object / any）· 可选 `validateValue`。
 

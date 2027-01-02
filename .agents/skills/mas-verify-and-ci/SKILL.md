@@ -26,14 +26,14 @@ description: "Use for test design, test changes or review, CI failure diagnosis,
 
 ## CI 与本地预检
 
-- `uv run --no-sync python scripts/pr_check.py --dry-run` 列本地命令，CI 实际步骤以 [工作流](../../../.github/workflows/) 与日志为准。核对 Electron CI 的 `yarn build:main`（本地为 `tsc --noEmit`）、前端单测、E2E harness 自检、插件 wheel 与三平台 mypy 检查。
+- `uv run --no-sync python scripts/ci_checks.py check --dry-run` 列本地命令，CI 实际步骤以 [工作流](../../../.github/workflows/) 与日志为准。核对 Electron CI 的 `vp run build:main`（本地为 `tsc --noEmit`）、前端单测、E2E harness 自检、插件 wheel 与三平台 mypy 检查。
 - 宿主全量测试执行 `uv run --no-sync python -m pytest tests -q`。真实配套插件按[验收说明](../../../docs/plugin/testing-and-release.md)另行准备同一批 wheel，显式运行 `tests/plugin_acceptance`、联合词表审计和插件 E2E。
 - 第三方仓库 Action 固定完整 40 位提交 SHA，`docker://` 与容器镜像固定 `@sha256:` digest，本地相对引用无需外部 pin。
 - 更新日志遵循 [根入口](../../../AGENTS.md#写作约束) 与 [碎片规则](../../../changelog.d/README.md)。当前周期的新功能在同一 beta 内修订用 `skip-changelog`，跨 beta 用 `beta-only: true`。纯文档、测试等按对应跳过规则处理。
 
 ## E2E 与教程
 
-- 从 `frontend/` 运行 `yarn e2e:check` 检查 harness。CI 验证隔离、历史配置种子和启动参数，本机按影响运行 `yarn e2e --grep '<tag>'` 或 `yarn e2e:real --grep '<tag>'`。见 [E2E 文档](../../../docs/testing/e2e.md)。
+- 从 `frontend/` 运行 `vp run e2e:check` 检查 harness。CI 验证隔离、历史配置种子和启动参数，本机按影响运行 `vp run e2e --grep '<tag>'` 或 `vp run e2e:real --grep '<tag>'`。见 [E2E 文档](../../../docs/testing/e2e.md)。
 - `frontend/e2e/run.mjs` 准备与清理隔离数据根，`frontend/playwright.config.ts` 启停服务。`--in-place` 直接使用指定数据根，可能写入 config、data、history、debug。批量入口按白名单逐个运行启用账号，同一专项可能出现多次。
 - 教程复用隔离 Playwright 和目标版本渲染界面。固定语言、时区、主题、窗口，以可见状态断言完成。细节见 [教程截图](references/tutorial-capture.md)。
 - 证据记录版本、命令、前置条件和脱敏结果。真实运行仅证明所选账号、设备与流程。

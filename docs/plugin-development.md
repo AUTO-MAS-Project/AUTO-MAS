@@ -16,7 +16,7 @@ AUTO-MAS 主程序仓库维护宿主运行时和核心 SDK（`plugins/auto_mas_c
 ```text
 AUTO-MAS/
 ├── app/                   # 宿主后端、插件运行时与公共 API
-├── frontend/src/          # 宿主前端：host/、components/{ui,blocks,declarative}/、views/{configEditor,pluginCenter}/
+├── frontend/src/          # 宿主前端：plugin-panel/、shared/ui/、modules/scripts/configEditor/、modules/plugin-center/
 ├── docs/plugin/           # 插件开发专题契约文档与标准类型真源（panel-sdk.d.ts）
 ├── examples/
 │   ├── script-adapter-template/  # 可复制起步的最小专项插件模板
@@ -32,7 +32,7 @@ AUTO-MAS/
 
 ## 插件界面：宿主外壳 + 原生 Vue 整页组合（`panelApi: 2`）
 
-托管、首次设置、账号、计划、独立子页及插件设置统一由宿主外壳（`frontend/src/views/configEditor/ConfigEditor.vue`）承载（新插件统一使用整页或声明式挂载，旧面板仍有 `ConfigBlockList.vue` 兼容入口）：
+托管、首次设置、账号、计划、独立子页及插件设置统一由宿主外壳（`frontend/src/modules/scripts/configEditor/ConfigEditor.vue`）承载（新插件统一使用整页或声明式挂载，旧面板仍有 `ConfigBlockList.vue` 兼容入口）：
 
 1. **纯声明式（零前端代码）**：插件不提供页面脚本时，宿主自动按配置 Schema 渲染 `DeclarativeForm`，同时作为插件脚本异常时的整页兜底。
 2. **原生 Vue 页面 + 宿主两层零件**：插件在 `ui/manifest.json` 注册 `panelApi: 2` 页面（`.js` + `.css`），组合 `@auto-mas/ui` 原语（`SectionCard`、`PipelineRow`、`AppModal` 等）与 `@auto-mas/blocks` 标准业务块（`BasicInfoBlock`、`ConfigSourceBlock`、`GameBindingBlock`、`ScriptHooksBlock`、`NotifyBlock`、`WebhooksBlock`、`DeclarativeGroup`），也可以写只属于自己的专项部分，并可通过 `surface: "extra"` + `panel.openPage(pageId)` 挂载独立全屏子页。插件不能自建外壳、写队列或自己请求配置。
@@ -41,7 +41,7 @@ AUTO-MAS/
 原则：
 - 新增或外迁专项**不再**往主仓添加静态 `entry.ts` 或手写整页 Vue（SRC / MAA / 奇想盒 / BetterGI / MaaFW 系列 / MaaEnd / 绝区零一条龙 / BAAH 已移出）。
 - 插件文案统一放在包内 `i18n/{zh-CN,en-US,ja-JP}.json`（命名空间 `plugins.<id>`），由宿主 `I18nManager` 解析。可另提供 `zh-TW.json`、`de-DE.json`、`sv-SE.json`。
-- 插件私有 HTTP（`@plugin_route` / 动态 `api_router`）不运行主仓 `yarn openapi`；面板通过 `panel.request(method, path, body?)` 调用。
+- 插件私有 HTTP（`@plugin_route` / 动态 `api_router`）不运行主仓 `vp run openapi`；面板通过 `panel.request(method, path, body?)` 调用。
 
 ## 工具箱插件
 

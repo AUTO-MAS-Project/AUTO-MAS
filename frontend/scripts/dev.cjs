@@ -89,7 +89,7 @@ async function ensureDevelopmentRuntime(
   if (platform === 'darwin') {
     if (arch !== 'arm64')
       throw new Error(
-        '此 Runtime 需要 Apple Silicon；Intel Mac 请使用 yarn backend 和 yarn dev:frontend。'
+        '此 Runtime 需要 Apple Silicon；Intel Mac 请使用 vp run backend 和 vp run dev:frontend。'
       )
     const runtimePath = env.AUTO_MAS_RUNTIME_EXE?.trim()
     if (!runtimePath) return // Electron 两个开发入口共用默认 Runtime 定位。
@@ -106,7 +106,7 @@ async function ensureDevelopmentRuntime(
   }
   if (env.AUTO_MAS_RUNTIME_EXE?.trim()) return
   if (platform !== 'win32') {
-    throw new Error('Runtime 仅提供 Windows 版本；其他系统请使用 yarn backend 和 yarn dev:frontend')
+    throw new Error('Runtime 仅提供 Windows 版本；其他系统请使用 vp run backend 和 vp run dev:frontend')
   }
 
   const version = fs.readFileSync(path.join(root, '../res/runtime-version.txt'), 'utf8').trim()
@@ -121,27 +121,93 @@ async function ensureDevelopmentRuntime(
   }
 
   const asset = `auto-mas-runtime-${version}.exe`
-  const release = `https://github.com/AUTO-MAS-Project/AUTO-MAS-Runtime/releases/download/${version}`
-  async function download(name) {
-    const timeout = AbortSignal.timeout(60_000)
-    const response = await fetch(`${release}/${name}`, {
+  const repo = 'AUTO-MAS-Project/AUTO-MAS-Runtime'
+  const cnbRelease = `https://cnb.cool/${repo}/-/releases/download/${version}`
+  const githubRelease = `https://github.com/${repo}/releases/download/${version}`
+  // 校验清单只从项目可控的 CNB / GitHub 获取，避免第三方代理篡改哈希真源。
+  const sumsSources = [
+    { name: 'CNB', url: `${cnbRelease}/SHA256SUMS.txt` },
+    { name: 'GitHub', url: `${githubRelease}/SHA256SUMS.txt` },
+  ]
+  const binarySources = [
+    { name: 'CNB', url: `${cnbRelease}/${asset}` },
+    { name: 'gh-proxy (Cloudflare)', url: `https://gh-proxy.com/${githubRelease}/${asset}` },
+    { name: 'gh-proxy (Fastly)', url: `https://cdn.gh-proxy.com/${githubRelease}/${asset}` },
+    { name: 'gh-proxy (EdgeOne)', url: `https://edgeone.gh-proxy.com/${githubRelease}/${asset}` },
+    { name: 'GitHub', url: `${githubRelease}/${asset}` },
+  ]
+
+  function describeDownloadError(error, timeoutMs) {
+    if (error?.name === 'TimeoutError') return `超过 ${Math.ceil(timeoutMs / 1000)} 秒未完成`
+    return error instanceof Error ? error.message : String(error)
+  }
+
+  async function download(url, timeoutMs) {
+    const timeout = AbortSignal.timeout(timeoutMs)
+    const response = await fetch(url, {
       signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
     })
-    if (!response.ok) throw new Error(`下载 ${name} 失败：HTTP ${response.status}`)
+    if (!response.ok) throw new Error(`HTTP ${response.status}`)
     return response
   }
 
   console.log(`[dev] 正在下载 Runtime ${version}…`)
-  const sums = await (await download('SHA256SUMS.txt')).text()
-  const checksum = sums
-    .split(/\r?\n/)
-    .map(line => line.match(/^([\da-fA-F]{64})\s+\*?(.+?)\s*$/))
-    .find(match => match?.[2] === asset)?.[1]
-    .toLowerCase()
-  if (!checksum) throw new Error(`SHA256SUMS.txt 中找不到 ${asset}`)
-  const binary = Buffer.from(await (await download(asset)).arrayBuffer())
-  if (createHash('sha256').update(binary).digest('hex') !== checksum) {
-    throw new Error(`Runtime SHA-256 校验失败：${asset}`)
+  let checksum
+  const sumsErrors = []
+  for (let i = 0; i < sumsSources.length; i += 1) {
+    const source = sumsSources[i]
+    try {
+      const sums = await (await download(source.url, 15_000)).text()
+      const parsed = sums
+        .split(/\r?\n/)
+        .map(line => line.match(/^([\da-fA-F]{64})\s+\*?(.+?)\s*$/))
+        .find(match => match?.[2] === asset)?.[1]
+        ?.toLowerCase()
+      if (!parsed) throw new Error(`SHA256SUMS.txt 中找不到 ${asset}`)
+      checksum = parsed
+      break
+    } catch (error) {
+      if (signal?.aborted) throw error
+      const detail = describeDownloadError(error, 15_000)
+      sumsErrors.push(`${source.name}: ${detail}`)
+      if (i < sumsSources.length - 1) {
+        console.warn(`[dev] 从 ${source.name} 获取校验清单失败（${detail}），尝试备用源…`)
+      }
+    }
+  }
+  if (!checksum) {
+    throw new Error(
+      `无法获取 Runtime ${version} 校验清单（${sumsErrors.join('；')}）。` +
+        `请检查网络，或手动下载后设置 AUTO_MAS_RUNTIME_EXE 指向该文件。`
+    )
+  }
+
+  let binary
+  const binaryErrors = []
+  for (let i = 0; i < binarySources.length; i += 1) {
+    const source = binarySources[i]
+    try {
+      const candidate = Buffer.from(await (await download(source.url, 60_000)).arrayBuffer())
+      if (createHash('sha256').update(candidate).digest('hex') !== checksum) {
+        throw new Error(`Runtime SHA-256 校验失败：${asset}`)
+      }
+      binary = candidate
+      console.log(`[dev] 已从 ${source.name} 获取并校验 Runtime ${version}`)
+      break
+    } catch (error) {
+      if (signal?.aborted) throw error
+      const detail = describeDownloadError(error, 60_000)
+      binaryErrors.push(`${source.name}: ${detail}`)
+      if (i < binarySources.length - 1) {
+        console.warn(`[dev] 从 ${source.name} 下载 Runtime 失败（${detail}），尝试备用源…`)
+      }
+    }
+  }
+  if (!binary) {
+    throw new Error(
+      `无法下载 Runtime ${version}（${binaryErrors.join('；')}）。` +
+        `请检查网络，或手动下载后设置 AUTO_MAS_RUNTIME_EXE 指向该文件。`
+    )
   }
 
   fs.mkdirSync(directory, { recursive: true })

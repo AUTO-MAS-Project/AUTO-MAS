@@ -18,28 +18,13 @@ inputs:
 runs:
   using: composite
   steps:
-    - name: 设置 Node.js 环境
-      uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+    - name: 设置 Vite+ (vp) 并安装前端依赖
+      uses: voidzero-dev/setup-vp@4cbb64a53e7dfdd97c7d96a8ba859a70b38ed060 # v1.23.3
       with:
-        node-version: '22.18.0'
-
-    - name: 设置 Yarn 并定位缓存目录
-      id: yarn-cache
-      working-directory: frontend
-      shell: pwsh
-      run: |
-        corepack enable
-        corepack prepare yarn@4.18.1 --activate
-        $cacheDir = (yarn config get cacheFolder).Trim()
-        Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value "dir=$cacheDir"
-
-    - name: 缓存 Yarn 依赖包
-      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-      with:
-        path: ${{ steps.yarn-cache.outputs.dir }}
-        key: ${{ runner.os }}-yarn4-${{ hashFiles('frontend/yarn.lock') }}
-        restore-keys: |
-          ${{ runner.os }}-yarn4-
+        working-directory: frontend
+        node-version-file: .node-version
+        cache: true
+        run-install: true
 
     - name: 构建应用程序
       working-directory: frontend
@@ -51,13 +36,12 @@ runs:
       shell: pwsh
       run: |
         $env:CSC_IDENTITY_AUTO_DISCOVERY = 'false'
-        yarn install
         # CI 只验收未签名 win-unpacked；生产安装器仍由发布工作流构建。
         # 将前端与主进程编译各执行一次，只重试最后的 Electron 解压版打包。
         # --dir 不创建 NSIS 安装器，避免为未使用的 NSIS 工具下载再触发 504。
-        yarn vp build
+        vp build
         if ($LASTEXITCODE -ne 0) { throw '前端打包失败' }
-        yarn build:main
+        vp run build:main
         if ($LASTEXITCODE -ne 0) { throw 'Electron 主进程编译失败' }
         # 官方 Electron 下载遇到暂时性故障时，从受校验的备用镜像获取同版归档。
         # electronDist 只在 CI 解压包使用，正式发行构建不更改下载源。
@@ -71,7 +55,7 @@ runs:
             $buildArgs += "-c.electronDist=$verifiedElectronDist"
           }
           Write-Host "Electron 构建尝试 $attempt/$maxAttempts"
-          yarn @buildArgs *>&1 | Tee-Object -FilePath $logPath
+          vp exec @buildArgs *>&1 | Tee-Object -FilePath $logPath
           $exitCode = $LASTEXITCODE
           if ($exitCode -eq 0) {
             break

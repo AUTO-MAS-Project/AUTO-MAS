@@ -659,3 +659,51 @@ async def test_discovered_enable_failure_does_not_hide_other_missing(
         ("mumu_adapter", "not_installed", None),
     ]
     assert SECRET not in str(error)
+
+
+def test_required_plugin_error_explains_base_s03_without_leaking_paths(
+    tmp_path: Path, monkeypatch
+):
+    from app.core import Config, Plugin
+    from app.core.plugin import required as required_module
+    from app.plugin.errors import PluginPrecheckError
+
+    config_path = tmp_path / "config"
+    config_path.mkdir()
+    record = _record(
+        "maa_adapter",
+        "auto-mas-maa-adapter",
+        "0.2.0",
+        loaded=False,
+        state=PluginState.FAULT_LOAD,
+    )
+    secret_path = "C:/secret-dev-path/maa_adapter/pyproject.toml"
+    monkeypatch.setattr(Plugin, "_initialized", True, raising=False)
+    monkeypatch.setattr(Plugin, "startup_errors", {}, raising=False)
+    monkeypatch.setattr(Plugin, "startup_sdk_mismatches", set(), raising=False)
+    monkeypatch.setattr(
+        required_module,
+        "collect_required_plugins",
+        lambda _path: [RequiredPlugin("maa_adapter", "auto-mas-maa-adapter", None)],
+    )
+    monkeypatch.setattr(
+        type(Config.plugin_registry), "values", lambda self: iter([_core(), record])
+    )
+    Plugin._remember_startup_error(
+        record,
+        PluginPrecheckError(
+            "blocked",
+            payload={
+                "findings": [
+                    f"{secret_path}:1 [BLOCKER BASE-S03/CORE_VERSION_MISMATCH]"
+                ]
+            },
+        ),
+    )
+
+    with pytest.raises(BusinessStartupError) as raised:
+        ensure_required_plugins(config_path)
+    message = str(raised.value)
+    assert "BASE-S03" in message
+    assert "plugin_compliance_check.py" in message
+    assert secret_path not in message

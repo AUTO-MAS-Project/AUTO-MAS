@@ -1,4 +1,4 @@
-// 前端架构边界与契约一致性检查（随 yarn typecheck 与 CI 运行）：
+// 前端架构边界与契约一致性检查（随 vp run typecheck 与 CI 运行）：
 // 1. 单向层依赖（shared < core < plugin-panel < modules < app）
 // 2. 跨业务模块只能走 public / public/<file>，禁止循环依赖
 // 3. @auto-mas/{ui,blocks,controls} 运行时导出与 PluginPanelContext 字段集合和 docs/plugin/panel-sdk.d.ts 1:1 一致

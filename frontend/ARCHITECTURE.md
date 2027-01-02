@@ -21,7 +21,7 @@
 
 ## 检查
 
-在 `frontend/` 运行 `yarn typecheck`。它会先执行 `scripts/check-boundaries.mjs`，自动检查 2 条硬规则：
+在 `frontend/` 运行 `vp run typecheck`。它会先执行 `scripts/check-boundaries.mjs`，自动检查 2 条硬规则：
 
 1. 单向层依赖（`shared` < `core` < `plugin-panel` < `modules` < `app`）
 2. 跨业务模块只走 `public` 入口且无循环依赖

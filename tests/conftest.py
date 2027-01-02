@@ -8,6 +8,9 @@ from pathlib import Path
 collect_ignore = ["plugin_acceptance"]
 pytest_plugins = ["tests.support.config_loopback"]
 
+# 测试运行不写入仓库 debug/app.log，避免大量模拟故障淹没开发启动日志。
+os.environ.setdefault("AUTO_MAS_DISABLE_FILE_LOG", "1")
+
 root = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(root / "plugins/auto_mas_core/src"))
 
