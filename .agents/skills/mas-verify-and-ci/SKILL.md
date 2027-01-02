@@ -33,7 +33,7 @@ description: "Use for test design, test changes or review, CI failure diagnosis,
 
 ## E2E 与教程
 
-- 从 `frontend/` 运行 `yarn e2e:check` 检查 harness。CI 验证隔离、历史配置种子和启动参数，本机按影响运行 `yarn e2e --grep '<tag>'` 或 `yarn e2e:real --grep '<tag>'`。见 [E2E 文档](../../../docs/testing/e2e.md)。
+- 从 `frontend/` 运行 `vp run e2e:check` 检查 harness。CI 验证隔离、历史配置种子和启动参数，本机按影响运行 `vp run e2e --grep '<tag>'` 或 `vp run e2e:real --grep '<tag>'`。见 [E2E 文档](../../../docs/testing/e2e.md)。
 - `frontend/e2e/run.mjs` 准备与清理隔离数据根，`frontend/playwright.config.ts` 启停服务。`--in-place` 直接使用指定数据根，可能写入 config、data、history、debug。批量入口按白名单逐个运行启用账号，同一专项可能出现多次。
 - 教程复用隔离 Playwright 和目标版本渲染界面。固定语言、时区、主题、窗口，以可见状态断言完成。细节见 [教程截图](references/tutorial-capture.md)。
 - 证据记录版本、命令、前置条件和脱敏结果。真实运行仅证明所选账号、设备与流程。

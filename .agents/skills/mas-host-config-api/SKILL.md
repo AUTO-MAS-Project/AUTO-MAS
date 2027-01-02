@@ -29,7 +29,7 @@ description: "Use for changes to host configuration schemas, persistence or migr
 - 仅 `ToolPlugin` 可绑定 `tools` 页面。工具页用 `ToolDecl` 独立声明 `ToolEntry`，按 `Config.ToolConfig[uid]` 或 `self.instances()` 访问。`config_class` 只管插件设置。`ui.tag` 读取缓存，通过现有配置 WS 刷新。工具实例的启停、回滚、锁与重载须同时覆盖声明式和自定义页面。
 - 只迁移 `Replay.VideoStorageLimitMiB` 到 `History.VideoStorageLimitMiB`。录制连接、认证和保留原件由工具插件管理，不读取旧凭据。插件对外部本机程序的根路径连接可用 `auto_mas_core.local_socket.connect_local`，与前端通信走 `ws_relay`。
 - `@plugin_route` 网关隐藏于 OpenAPI。已启用插件的 `BasePlugin.api_router` 动态挂到 FastAPI，允许进入 schema 的路由及已启用插件配置声明可出现在实时 OpenAPI。
-- 宿主契约变更时在 `frontend/` 执行 `yarn openapi`。生成器从当前源码离线导出宿主路由和配置基类，使用现有后端开发环境，无需启动服务。实时 `/openapi.json` 包含已启用插件的契约，仅供运行时使用。插件私有 HTTP 契约随插件交付。
+- 宿主契约变更时在 `frontend/` 执行 `vp run openapi`。生成器从当前源码离线导出宿主路由和配置基类，使用现有后端开发环境，无需启动服务。实时 `/openapi.json` 包含已启用插件的契约，仅供运行时使用。插件私有 HTTP 契约随插件交付。
 
 ## 后端归属
 

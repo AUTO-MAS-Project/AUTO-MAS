@@ -26,8 +26,8 @@
 
 ```powershell
 Push-Location frontend
-yarn install --immutable
-yarn build:remote
+vp install --frozen-lockfile
+vp run build:remote
 Pop-Location
 
 $env:AUTO_MAS_REMOTE_WEB = '1'
@@ -63,7 +63,7 @@ try {
 ```powershell
 uv run --locked --group dev python -m pytest tests/api/test_remote_web.py -q
 Push-Location frontend
-yarn typecheck
-yarn build:remote
+vp run typecheck
+vp run build:remote
 Pop-Location
 ```
