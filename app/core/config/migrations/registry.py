@@ -119,7 +119,13 @@ DATA_REGISTRY: tuple[DataSpec, ...] = (
         key="database",
         relative_path="data/data.db",
         category="sqlite_db",
-        description="历史记录与宿主数据版本检查点",
+        description="旧版全局数据版本检查点（仅 legacy 兼容用途）",
+    ),
+    DataSpec(
+        key="history_database",
+        relative_path="data/history.db",
+        category="sqlite_db",
+        description="任务历史记录数据库（records / attachments / pending_files）",
     ),
     # 5. 仅用于 legacy 一次性导入的遗留文件
     DataSpec(

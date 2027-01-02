@@ -249,7 +249,11 @@ class DocumentPipeline:
 
     def add_step(self, fn: DocumentTransform) -> DocumentTransform:
         """按当前链尾自动追加下一跳纯函数（无需手写版本号）。"""
-        src = self.initial_version if not self._steps else max(dest for dest, _ in self._steps.values())
+        src = (
+            self.initial_version
+            if not self._steps
+            else max(dest for dest, _ in self._steps.values())
+        )
         dest = src + 1
         if self._explicit_target is not None and dest > self._explicit_target:
             raise MigrationError(
