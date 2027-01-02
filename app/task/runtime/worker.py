@@ -275,23 +275,26 @@ async def execute(
                 expander.cancelled = True
             return expander
 
+        from app.execution_session.child_session.taskbar_guard import monitor
+
         config_scope.enter_context(
             bind_execution_session(script.info.execution_session.kind)
         )
         run = asyncio.create_task(run_expander())
         stop = asyncio.create_task(bridge.stop.wait())
         try:
-            done, _ = await asyncio.wait(
-                [run, stop], return_when=asyncio.FIRST_COMPLETED
-            )
-            if run not in done:
-                # 检查本身可能写配置。先取消持有宿主执行入口的任务，避免相互等待。
-                if config_client.holds_execution_gate():
-                    run.cancel()
-                await scope.run_checks()
-                if not run.done() and not run.cancelling():
-                    run.cancel()
-            expander = await run
+            with monitor(os.name == "nt", log):
+                done, _ = await asyncio.wait(
+                    [run, stop], return_when=asyncio.FIRST_COMPLETED
+                )
+                if run not in done:
+                    # 检查本身可能写配置。先取消持有宿主执行入口的任务，避免相互等待。
+                    if config_client.holds_execution_gate():
+                        run.cancel()
+                    await scope.run_checks()
+                    if not run.done() and not run.cancelling():
+                        run.cancel()
+                expander = await run
         finally:
             stop.cancel()
             if not run.done():
