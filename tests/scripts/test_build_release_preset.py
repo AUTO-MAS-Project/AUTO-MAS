@@ -8,6 +8,7 @@ import tomllib
 from pathlib import Path
 
 import pytest
+from packaging.version import Version
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -44,6 +45,12 @@ def test_release_input_from_target_commit(preset, tmp_path, monkeypatch, local_c
     (repo / "res/version.json").write_text(json.dumps({"version": tag}))
     table = json.loads((ROOT / "res/version-plugins.json").read_text(encoding="utf8"))
     table.update(targetVersion=tag, pending=[])
+    # 目标提交的发行表不能包含后来版本才发布的补装节点。
+    table["migrations"] = {
+        key: node
+        for key, node in table["migrations"].items()
+        if Version(key) <= Version(tag)
+    }
     manifest = repo / "res/version-plugins.json"
     manifest.write_text(json.dumps(table))
     catalog = preset.query("catalog", "--manifest", str(manifest), "--target", tag)

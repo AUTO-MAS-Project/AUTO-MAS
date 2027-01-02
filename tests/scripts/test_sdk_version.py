@@ -606,6 +606,20 @@ def release_repo(sdk, tmp_path):
     (root / "res/version.json").write_text(
         json.dumps(version_json, ensure_ascii=False, indent=4) + "\n", encoding="utf-8"
     )
+    # 与模拟的 beta.1 保持一致，下一版的补装节点此时仍待发布。
+    manifest = root / "res/version-plugins.json"
+    table = json.loads(manifest.read_text(encoding="utf-8"))
+    current = version_json["version"]
+    table.update(
+        targetVersion=current,
+        migrations={
+            key: node
+            for key, node in table["migrations"].items()
+            if Version(key) <= Version(current)
+        },
+        pending=table["migrations"]["v5.10.0-beta.2"],
+    )
+    manifest.write_text(json.dumps(table), encoding="utf-8")
     fragments = root / "changelog.d"
     fragments.mkdir()
     (fragments / "fixture.dev.md").write_text("同步发行 SDK。\n", encoding="utf-8")
