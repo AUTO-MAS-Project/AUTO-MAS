@@ -282,7 +282,9 @@
     "disableConfirm": "注销并禁用",
     "disableQuestion": "确认注销当前分身并禁用桌面分身吗？未保存的内容可能丢失。",
     "closeChanged": "桌面分身状态已变化，请重新确认。",
-    "closeUnverified": "无法确认桌面分身是否已注销，请检查后重试。"
+    "closeUnverified": "无法确认桌面分身是否已注销，请检查后重试。",
+    "minimizeToTray": "最小化时隐藏到托盘",
+    "trayPreferenceSaveFailed": "保存托盘偏好失败。"
   },
   "en-US": {
     "optionDisabledReason": {
@@ -567,7 +569,9 @@
     "disableConfirm": "Sign out and disable",
     "disableQuestion": "Sign out of the current session and disable desktop sessions? Unsaved work may be lost.",
     "closeChanged": "The desktop session has changed. Review it and confirm again.",
-    "closeUnverified": "Could not confirm sign-out. Check the desktop session and try again."
+    "closeUnverified": "Could not confirm sign-out. Check the desktop session and try again.",
+    "minimizeToTray": "Hide to tray when minimized",
+    "trayPreferenceSaveFailed": "Could not save the tray preference."
   },
   "ja-JP": {
     "optionDisabledReason": {
@@ -852,7 +856,9 @@
     "disableConfirm": "サインアウトして無効化",
     "disableQuestion": "現在の分身からサインアウトして無効にしますか？未保存の変更は失われる可能性があります。",
     "closeChanged": "デスクトップ分身の状態が変わりました。もう一度確認してください。",
-    "closeUnverified": "サインアウトを確認できませんでした。デスクトップ分身の状態を確認して再試行してください。"
+    "closeUnverified": "サインアウトを確認できませんでした。デスクトップ分身の状態を確認して再試行してください。",
+    "minimizeToTray": "最小化時にトレイに格納",
+    "trayPreferenceSaveFailed": "トレイ設定を保存できませんでした。"
   },
   "zh-TW": {
     "optionDisabledReason": {
@@ -1137,7 +1143,9 @@
     "disableConfirm": "登出並停用",
     "disableQuestion": "確定要登出目前的分身並停用桌面分身嗎？未儲存的內容可能會遺失。",
     "closeChanged": "桌面分身狀態已變更，請重新確認。",
-    "closeUnverified": "無法確認桌面分身是否已登出，請檢查後重試。"
+    "closeUnverified": "無法確認桌面分身是否已登出，請檢查後重試。",
+    "minimizeToTray": "最小化時隱藏到系統匣",
+    "trayPreferenceSaveFailed": "無法儲存系統匣偏好設定。"
   },
   "de-DE": {
     "optionDisabledReason": {
@@ -1422,7 +1430,9 @@
     "disableConfirm": "Abmelden und deaktivieren",
     "disableQuestion": "Aktuelle Sitzung abmelden und Desktopsitzungen deaktivieren? Ungespeicherte Änderungen können verloren gehen.",
     "closeChanged": "Die Desktopsitzung hat sich geändert. Bitte prüfen und bestätigen Sie erneut.",
-    "closeUnverified": "Die Abmeldung konnte nicht bestätigt werden. Prüfen Sie die Desktopsitzung und versuchen Sie es erneut."
+    "closeUnverified": "Die Abmeldung konnte nicht bestätigt werden. Prüfen Sie die Desktopsitzung und versuchen Sie es erneut.",
+    "minimizeToTray": "Beim Minimieren in den Infobereich ausblenden",
+    "trayPreferenceSaveFailed": "Die Einstellung für den Infobereich konnte nicht gespeichert werden."
   },
   "sv-SE": {
     "optionDisabledReason": {
@@ -1707,6 +1717,8 @@
     "disableConfirm": "Logga ut och inaktivera",
     "disableQuestion": "Logga ut från den aktuella sessionen och inaktivera skrivbordssessioner? Osparade ändringar kan gå förlorade.",
     "closeChanged": "Skrivbordssessionen har ändrats. Kontrollera och bekräfta igen.",
-    "closeUnverified": "Det gick inte att bekräfta utloggningen. Kontrollera skrivbordssessionen och försök igen."
+    "closeUnverified": "Det gick inte att bekräfta utloggningen. Kontrollera skrivbordssessionen och försök igen.",
+    "minimizeToTray": "Dölj i meddelandefältet vid minimering",
+    "trayPreferenceSaveFailed": "Det gick inte att spara inställningen för meddelandefältet."
   }
 }

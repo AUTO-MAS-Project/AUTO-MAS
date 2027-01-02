@@ -2,12 +2,13 @@ import { contextBridge, ipcRenderer } from 'electron'
 import type {
   LocalRdpPreviewBridge,
   LocalRdpPreviewViewport,
-  PreviewPrompt,
+  PreviewPromptEvent,
 } from './services/localRdpPreviewProtocol'
 // No generic MAS bridge, channel identifier, endpoint or credential is exposed.
 contextBridge.exposeInMainWorld('rdpToolbar', {
   onPrompt: callback => {
-    const listener = (_event: Electron.IpcRendererEvent, prompt: PreviewPrompt) => callback(prompt)
+    const listener = (_event: Electron.IpcRendererEvent, prompt: PreviewPromptEvent) =>
+      callback(prompt)
     ipcRenderer.on('local-rdp:prompt', listener)
     return () => ipcRenderer.removeListener('local-rdp:prompt', listener)
   },

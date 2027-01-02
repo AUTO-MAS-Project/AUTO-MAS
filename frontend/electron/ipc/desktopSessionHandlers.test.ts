@@ -46,6 +46,9 @@ class TestWindow extends EventEmitter {
   minimized = false
   visible = true
   skipTaskbar = false
+  showInactive = vi.fn(() => {
+    this.visible = true
+  })
   webContents = Object.assign(new EventEmitter(), {
     mainFrame: { url: pathToFileURL(resolve('test-app/dist/index.html')).href },
     isDestroyed: () => this.destroyed,
@@ -167,14 +170,16 @@ function invoke(window: TestWindow, channel: string, ...args: unknown[]) {
   return handler({ sender: window.webContents, senderFrame: window.webContents.mainFrame }, ...args)
 }
 
-function openPreview() {
+function openPreview(preferences = { minimizeToTray: false }, refresh = vi.fn(() => false)) {
   const main = new TestWindow()
   const bridge = registerDesktopSession(
     () => main as unknown as BrowserWindow,
     '',
-    () => 'en-US'
+    () => 'en-US',
+    () => preferences,
+    { refresh }
   )
-  invoke(main, 'open', { resolution: 'primary' })
+  invoke(main, 'open', { queueIds: [], resolution: 'primary' })
   return { bridge, main, window: preview! }
 }
 
@@ -1254,6 +1259,17 @@ it.each([false, true])(
   }
 )
 
+it.runIf(process.platform === 'win32' && process.arch === 'x64')(
+  '连接中先最小化，收到可见的挂载结果后再次停放',
+  () => {
+    const { window } = openPreview()
+    window.minimize()
+    mocks.changeWindow.mockClear()
+    emitState?.({ ...snapshot, state: 'connected', sessionId: 7, windowState: 'visible' })
+    expect(mocks.changeWindow).toHaveBeenCalledWith('minimized')
+  }
+)
+
 it
   .runIf(process.platform === 'win32' && process.arch === 'x64')
   .each(['cancel', 'logoff'] as const)(
@@ -1354,5 +1370,41 @@ it
     await expect(closing).resolves.toBe('unverified')
     expect(window.destroyed).toBe(false)
     expect(mocks.detach).not.toHaveBeenCalled()
+  }
+)
+
+it.runIf(process.platform === 'win32' && process.arch === 'x64')(
+  '托盘偏好实时生效，入口创建失败时保留任务栏，创建成功后可恢复预览',
+  () => {
+    const preferences = { minimizeToTray: false }
+    const refresh = vi.fn(() => false)
+    const { bridge, main, window } = openPreview(preferences, refresh)
+    window.minimize()
+    expect(mocks.changeWindow).toHaveBeenLastCalledWith('minimized')
+    expect(window.hide).not.toHaveBeenCalled()
+    preferences.minimizeToTray = true
+    bridge.refreshMinimizePreference()
+    expect(bridge.hiddenToTray).toBe(false)
+    expect(window.skipTaskbar).toBe(false)
+    refresh.mockReturnValue(true)
+    bridge.refreshMinimizePreference()
+    expect(bridge.hiddenToTray).toBe(true)
+    expect(window.skipTaskbar).toBe(true)
+    expect(window.isVisible()).toBe(false)
+    expect(bridge.canShowPreview).toBe(true)
+    preferences.minimizeToTray = false
+    bridge.refreshMinimizePreference()
+    expect(window.showInactive).toHaveBeenCalledOnce()
+    expect(window.isMinimized()).toBe(true)
+    preferences.minimizeToTray = true
+    bridge.refreshMinimizePreference()
+    bridge.showPreview()
+    expect(window.skipTaskbar).toBe(false)
+    expect(window.isVisible()).toBe(true)
+    expect(mocks.changeWindow).toHaveBeenLastCalledWith('visible')
+    window.minimize()
+    invoke(main, 'open', { queueIds: [], resolution: 'primary' })
+    expect(bridge.hiddenToTray).toBe(false)
+    expect(window.focus).toHaveBeenCalled()
   }
 )

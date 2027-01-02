@@ -393,6 +393,46 @@ async def test_local_attach_controls_input_and_releases_only_the_current_preview
             assert process.input[-1] == b"D"
             assert not process.exited.is_set()
             assert manager.active and service.connections
+            assert detached.json()["detachedRequestId"] == current["requestId"]
+
+            # 同一 HWND 重挂必须换请求号，且不能触发第二次登录。
+            resumed = {**current, "requestId": str(uuid4())}
+            body = {
+                **resumed,
+                "hwnd": "42",
+                "parentPid": 9,
+                "resumeFrom": current["requestId"],
+            }
+
+            async def no_new_lease(*args, **kwargs):
+                pytest.fail("恢复预览不能申请会重开会话或重置空闲计时的租约")
+
+            monkeypatch.setattr(manager, "acquire_session_lease", no_new_lease)
+            stale = await client.post(
+                url + "/attach", json={**body, "resumeFrom": str(uuid4())}
+            )
+            assert stale.json() == {"code": "session_changed"}
+            assert process.input[-1] == b"D"
+            assert (await client.post(url + "/attach", json=body)).json()["channels"][
+                0
+            ]["phase"] == "connected"
+            await client.post(url + "/detach", json=current)
+            assert process.input[-1] == b"A42,9\n"
+            await client.post(url + "/detach", json=resumed)
+            assert process.input[-1] == b"D"
+            process.close()
+            async with asyncio.timeout(3):
+                while service.connections:
+                    await asyncio.sleep(0.01)
+            expired = await client.post(
+                url + "/attach",
+                json={
+                    **body,
+                    "resumeFrom": resumed["requestId"],
+                    "requestId": str(uuid4()),
+                },
+            )
+            assert expired.json() == {"code": "session_changed"}
         finally:
             process.close()
             attaching.cancel()

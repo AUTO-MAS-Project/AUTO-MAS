@@ -397,6 +397,15 @@ class ExecutionSessionManager:
         finally:
             self._sealed.remove(target)
 
+    def can_restore_preview(self, target: ExecutionSessionTarget) -> bool:
+        """恢复只观察现存连接，不新建槽、不打断注销，也不重排 MAS 空闲计时。"""
+        return (
+            not self._quitting
+            and target not in self._sealed
+            and not self.cleanup_pending(target)
+            and self.close_token(target) is not None
+        )
+
     def preview(self, target: ExecutionSessionTarget, attached: bool) -> None:
         if slot := self._slots.get(target):
             slot.preview_attached = attached
